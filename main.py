@@ -810,7 +810,7 @@ class Optimizer:
     def __init__(self, log_cb, progress_cb, ask_cb):
         self.log = log_cb
         self.progress = progress_cb
-        self.ask = ask_cb       # ask_cb(title, question) -> bool
+        self.ask = ask_cb       # ask_cb(título, pergunta) -> bool
         self._state_reg_path = "HKLM:\\SOFTWARE\\ApexOptimizer\\State"
 
     def run_ps(self, script: str, desc: str = "") -> bool:
@@ -919,7 +919,7 @@ class Optimizer:
             "Microsoft.549981C3F5F10",  # Cortana
             # Widgets
             "MicrosoftWindows.Client.WebExperience",
-            # OneDrive (system-wide)
+            # OneDrive (todo o sistema)
             "Microsoft.OneDrive",
             # Office / Chat do Teams
             "MicrosoftTeams", "Microsoft.Teams",
@@ -2464,7 +2464,7 @@ if ($state_disable_defender_notifs -ne -1) { $disable_defender_notifs = ($state_
         main = tk.Frame(page_inner, bg=BG2)
         main.pack(fill='both', expand=True, padx=20, pady=20)
 
-        # Left column â€” welcome + actions
+        # Coluna esquerda — boas-vindas + ações
         left = tk.Frame(main, bg=BG2)
         left.pack(side='left', fill='both', expand=True, padx=(0, 10))
 
@@ -2572,7 +2572,7 @@ if ($state_disable_defender_notifs -ne -1) { $disable_defender_notifs = ($state_
         )
         self._hw_loading_pct.pack(anchor='e')
 
-        # Right column â€” stats / AI tip
+        # Coluna direita — estatísticas / dica de IA
         right = tk.Frame(main, bg=BG2)
         right.pack(side='right', fill='both', expand=False, padx=(10, 0))
 
@@ -5101,10 +5101,10 @@ if ($gamesTaskOn) { $score += 10 }
         if self._input_lag_btn:
             self._input_lag_btn.configure(state='normal', text='ðŸŽ¯  OTIMIZAR INPUT LAG')
 
-        # Force measurement update AFTER all tweaks are applied
+        # Forçar atualização da medição APÓS aplicar todos os ajustes
         lag_ms_after, telem = self._estimate_input_lag_ms()
         
-        # Log the results comprehensively
+        # Registrar os resultados de forma completa
         success_rate = (ok_count / total_steps * 100) if total_steps > 0 else 0
         
         if ok_count == total_steps:
@@ -5136,21 +5136,21 @@ if ($gamesTaskOn) { $score += 10 }
             self._set_status(msg, RED2)
             self._log(f'[!] NecessÃ¡rio rodar como Administrator para aplicar tweaks completos', 'error')
 
-        # Always show warnings if any
+        # Sempre mostrar avisos, se houver
         if warnings:
             for w in warnings[:5]:
                 self._log(f'[!] {w}', 'warn')
 
-        # Force UI update multiple times to ensure display
+        # Forçar atualização da interface várias vezes para garantir a exibição
         self._update_input_lag_card()
         self.root.after(300, self._update_input_lag_card)
         self.root.after(800, self._update_input_lag_card)
 
     def _do_inputlag_revert(self):
-        """Revert all input lag optimizations to Windows defaults"""
+        """Reverte todas as otimizações de input lag para os padrões do Windows"""
         
         revert_steps = [
-            # Restore default power settings
+            # Restaurar as configurações padrão de energia
             (
                 'Restaurar plano de energia padrÃ£o',
                 'powercfg -setactive SCHEME_BALANCED'
@@ -5398,7 +5398,7 @@ if ($gamesTaskOn) { $score += 10 }
             self._log('[ERRO] Falha na otimizaÃ§Ã£o de boot (sem permissÃµes ou polÃ­tica do sistema)', 'error')
 
     def _get_ram_snapshot(self):
-        """Get RAM snapshot with total/used/available/percent using one consistent source."""
+        """Obtém um snapshot de RAM com total/usado/disponível/percentual usando uma fonte consistente."""
         try:
             win_live = self._get_live_windows_metrics()
             if isinstance(win_live, dict):
@@ -5531,7 +5531,7 @@ if ($gamesTaskOn) { $score += 10 }
         checked = 0
 
         try:
-            # Coleta de lixo do prÃ³prio app.
+            # Coleta de lixo do proprio app.
             gc.collect()
 
             # Tenta liberar working set de processos sem encerrar nada.
@@ -5555,7 +5555,7 @@ if ($gamesTaskOn) { $score += 10 }
             self.root.after(0, lambda err=e: self._finish_ram_relief(0, 0, 0, str(err)))
             return
 
-        # Re-sample a few times because Windows can apply memory trimming asynchronously.
+        # Reamostrar algumas vezes porque o Windows pode aplicar a limpeza de memória de forma assíncrona.
         best_available = int(before.get('available', 0) or 0)
         best_used = int(before.get('used', 0) or 0)
         best_pct = float(before.get('percent', 0.0) or 0.0)
@@ -5638,7 +5638,7 @@ if ($gamesTaskOn) { $score += 10 }
 
         self._start_ram_relief_cooldown(6)
 
-        # Atualiza mÃ©tricas de RAM logo apÃ³s o ajuste.
+        # Atualiza metricas de RAM logo apos o ajuste.
         self._run_live_hw_update()
 
     # â”€â”€ Optimize â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
@@ -5658,10 +5658,10 @@ if ($gamesTaskOn) { $score += 10 }
             )
             return
 
-        # Collect options from safe modules
+            # Coletar opções dos módulos seguros
         opts = {k: v.get() for k, v in self._opt_vars.items()}
 
-        # Warn for legacy dangerous options
+            # Alertar sobre opções legadas perigosas
         if opts.get('disable_defender'):
             ans = messagebox.askyesno(
                 "âš  ATENÃ‡ÃƒO â€” Desativar Defender",
@@ -5810,9 +5810,9 @@ if ($gamesTaskOn) { $score += 10 }
 
 # â”€â”€â”€ Entry point â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 def main():
-    # On Windows, check/request admin
+    # No Windows, verificar/solicitar admin
     if platform.system() == 'Windows' and not is_admin():
-        # Try to relaunch â€” if it fails, continue with limited mode
+        # Tentar reiniciar — se falhar, continuar em modo limitado
         try:
             relaunch_as_admin()
         except:
@@ -5821,7 +5821,7 @@ def main():
     root = tk.Tk()
     app = ApexOptimizerApp(root)
 
-    # Center window
+    # Centralizar a janela
     root.update_idletasks()
     sw = root.winfo_screenwidth()
     sh = root.winfo_screenheight()

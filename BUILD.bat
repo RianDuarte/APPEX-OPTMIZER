@@ -2,7 +2,7 @@
 title APEX OPTIMIZER — Build Script
 color 0C
 
-REM 🔥 FORÇA USAR A PASTA DO .BAT
+REM 🔥 Forçar uso da pasta do .bat
 cd /d "%~dp0"
 
 echo.
@@ -12,7 +12,7 @@ echo         Este script instala e compila o app
 echo  =============================================================
 echo.
 
-:: Check Python
+:: Verificar Python
 python --version >nul 2>&1
 if errorlevel 1 (
     echo  [ERRO] Python nao encontrado!
@@ -25,7 +25,7 @@ if errorlevel 1 (
 echo  [OK] Python encontrado
 python --version
 
-:: Check pip
+:: Verificar pip
 pip --version >nul 2>&1
 if errorlevel 1 (
     echo  [ERRO] pip nao encontrado!
@@ -36,7 +36,7 @@ if errorlevel 1 (
 echo  [OK] pip encontrado
 echo.
 
-:: Install dependencies
+:: Instalar dependências
 echo  [*] Instalando dependencias...
 pip install pyinstaller psutil --quiet
 if errorlevel 1 (
@@ -47,12 +47,12 @@ if errorlevel 1 (
 echo  [OK] Dependencias instaladas
 echo.
 
-:: Build .exe
+:: Compilar .exe
 echo  [*] Compilando ApexOptimizer.exe...
 echo  (Isso pode demorar 1-3 minutos...)
 echo.
 
-REM 🔥 USA PYTHON -M PRA NÃO DEPENDER DO PATH
+REM 🔥 Usa python -m para não depender do PATH
 python -m PyInstaller ^
     --onefile ^
     --windowed ^

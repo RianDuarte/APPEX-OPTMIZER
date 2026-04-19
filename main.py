@@ -20,6 +20,7 @@ import re
 import csv
 import io
 import math
+import shutil
 import urllib.request
 import urllib.error
 from datetime import datetime
@@ -1946,6 +1947,11 @@ class ApexOptimizerApp:
         self._boot_opt_running = False
         self._opt_revert_btn = None
         self._opt_revert_running = False
+        self._junk_clean_btn = None
+        self._junk_clean_hint_label = None
+        self._junk_clean_running = False
+        self._junk_clean_anim_job = None
+        self._junk_clean_anim_phase = 0
         self._opt_checkbuttons = {}
         self._opt_base_texts = {}
         self._opt_default_fg = {}
@@ -4376,6 +4382,39 @@ if ($state_disable_defender_notifs -ne -1) { $disable_defender_notifs = ($state_
         self._add_button_hover(self._opt_btn, "#8f1021", "#b5152c")
         self._register_pulse_button(self._opt_btn, "#8f1021", "#d8465a")
 
+        self._junk_clean_btn = tk.Button(
+            btn_inner,
+            text="🧹  LIMPEZA RÁPIDA DE RESÍDUOS",
+            font=("Consolas", 15, "bold"),
+            bg="#ad0f21",
+            fg=WHITE,
+            activebackground="#cf142b",
+            relief='flat',
+            bd=1,
+            highlightthickness=2,
+            highlightbackground="#e44f63",
+            padx=20,
+            pady=18,
+            cursor='hand2',
+            command=self._on_junk_clean_click
+        )
+        self._junk_clean_btn.pack(fill='x', pady=(8, 8))
+        self._add_button_hover(self._junk_clean_btn, "#ad0f21", "#cf142b")
+        self._register_pulse_button(self._junk_clean_btn, "#ad0f21", "#ff6a7a")
+        self._start_junk_clean_button_animation()
+
+        self._junk_clean_hint_label = tk.Label(
+            btn_inner,
+            text="1 clique: limpa TEMP, %temp%, Windows Temp, Prefetch e Lixeira.",
+            font=("Consolas", 11, "bold"),
+            fg=WHITE2,
+            bg=card_bg,
+            justify='left',
+            anchor='w',
+            wraplength=360
+        )
+        self._junk_clean_hint_label.pack(fill='x', pady=(0, 8))
+
         self._opt_revert_btn = tk.Button(
             btn_inner,
             text="↶  REVERTER OTIMIZAÇÕES GLOBAIS",
@@ -4409,6 +4448,55 @@ if ($state_disable_defender_notifs -ne -1) { $disable_defender_notifs = ($state_
             ).pack(anchor='w', pady=(8, 0))
 
             self._refresh_opt_modules_status_async()
+
+    def _start_junk_clean_button_animation(self):
+        self._stop_junk_clean_button_animation()
+        self._junk_clean_anim_phase = 0
+        self._tick_junk_clean_button_animation()
+
+    def _stop_junk_clean_button_animation(self):
+        if self._junk_clean_anim_job is not None:
+            try:
+                self.root.after_cancel(self._junk_clean_anim_job)
+            except:
+                pass
+            self._junk_clean_anim_job = None
+
+        try:
+            if self._junk_clean_btn and self._junk_clean_btn.winfo_exists():
+                self._junk_clean_btn.configure(
+                    text='🧹  LIMPEZA RÁPIDA DE RESÍDUOS',
+                    bg='#ad0f21',
+                    activebackground='#cf142b',
+                    highlightbackground='#e44f63'
+                )
+        except:
+            pass
+
+    def _tick_junk_clean_button_animation(self):
+        btn = self._junk_clean_btn
+        if not btn or self._junk_clean_running:
+            return
+
+        try:
+            if not btn.winfo_exists() or str(btn.cget('state')) != 'normal':
+                self._junk_clean_anim_job = self.root.after(240, self._tick_junk_clean_button_animation)
+                return
+
+            # Mantém tamanho/posição estáveis: anima apenas o brilho da borda.
+            self._junk_clean_anim_phase = (self._junk_clean_anim_phase + 1) % 120
+            pulse = (math.sin(self._junk_clean_anim_phase / 9.0) + 1.0) / 2.0
+            hi = self._blend_hex('#b63144', '#ffd0d6', 0.15 + pulse * 0.55)
+            btn.configure(
+                text='🧹  LIMPEZA RÁPIDA DE RESÍDUOS',
+                bg='#ad0f21',
+                activebackground='#cf142b',
+                highlightbackground=hi
+            )
+        except:
+            return
+
+        self._junk_clean_anim_job = self.root.after(240, self._tick_junk_clean_button_animation)
 
     def _toggle_legacy_opts(self):
         if not self._legacy_opts_frame or not self._legacy_toggle_btn:
@@ -4447,44 +4535,41 @@ if ($state_disable_defender_notifs -ne -1) { $disable_defender_notifs = ($state_
         fill_w = int((w * pct) / 100)
         inner_x = 2
         inner_y = 2
-        inner_w = max(0, w - 4)
-        inner_h = max(0, h - 4)
-        fill_inner_w = max(0, min(inner_w, fill_w - 4))
+        inner_h = h - 4
 
         self._prog_canvas.delete('all')
-        self._prog_canvas.configure(bg="#090b10")
-        self._prog_canvas.create_rectangle(0, 0, w, h, fill="#090b10", outline="#4a0d17", width=1)
-        self._prog_canvas.create_rectangle(inner_x, inner_y, w - inner_x, h - inner_y, fill="#11131a", outline="")
+        self._prog_canvas.configure(bg="#08090d")
+        self._prog_canvas.create_rectangle(0, 0, w, h, fill="#08090d", outline="#4a0d17", width=1)
+        self._prog_canvas.create_rectangle(inner_x, inner_y, w - inner_x, h - inner_y, fill="#10131a", outline="")
 
         if fill_w > 0:
             end_x = min(w - 3, fill_w)
             body_end = max(inner_x + 1, end_x - 7)
 
             # Corpo principal da barra.
-            self._prog_canvas.create_rectangle(inner_x, inner_y, body_end, h - inner_y, fill="#b20d1f", outline="")
-            self._prog_canvas.create_rectangle(inner_x, inner_y, body_end, inner_y + 5, fill="#ff4057", outline="")
-            self._prog_canvas.create_rectangle(inner_x, h - 5, body_end, h - inner_y, fill="#7c0915", outline="")
+            self._prog_canvas.create_rectangle(inner_x, inner_y, body_end, inner_y + inner_h, fill="#b80f22", outline="")
+            self._prog_canvas.create_rectangle(inner_x, inner_y, body_end, inner_y + 4, fill="#ff4057", outline="")
+            self._prog_canvas.create_rectangle(inner_x, h - 6, body_end, h - 2, fill="#7c0915", outline="")
 
             # Borda inclinada no fim da barra para puxar o estilo da logo.
             self._prog_canvas.create_polygon(
                 body_end, inner_y,
                 end_x, inner_y,
-                min(w - 2, end_x + 6), h // 2,
+                min(w - 2, end_x + 7), h // 2,
                 end_x, h - inner_y,
                 body_end, h - inner_y,
                 fill="#ff2c3f",
-                outline="#ffd7dc"
+                outline="#ffd0d6"
             )
 
             # Faixas diagonais para dar leitura de movimento.
-            stripe_step = 22
+            stripe_step = 26
             for x in range(inner_x + 4, max(inner_x + 4, body_end - 10), stripe_step):
-                x2 = min(body_end - 2, x + 10)
                 self._prog_canvas.create_polygon(
                     x, inner_y,
-                    x2, inner_y,
-                    x2 - 6, h - inner_y,
-                    x - 6, h - inner_y,
+                    x + 10, inner_y,
+                    x + 18, h - inner_y,
+                    x + 8, h - inner_y,
                     fill="#ff6676",
                     outline=''
                 )
@@ -4495,10 +4580,9 @@ if ($state_disable_defender_notifs -ne -1) { $disable_defender_notifs = ($state_
             # Ponta de brilho no fim.
             self._prog_canvas.create_rectangle(max(inner_x, body_end - 2), inner_y + 1, end_x, h - inner_y - 1, fill="#ffd0d6", outline='')
 
-        # Percentual mais à direita, no mesmo espírito da arte de jogo.
-        pct_text_x = max(24, w - 20)
-        self._prog_canvas.create_text(pct_text_x, h // 2, text=f"{pct}%",
-                                       fill="#ffd8dc", font=("Consolas", 11, "bold"), anchor='e')
+        # Percentual central para leitura rápida durante a aplicação.
+        self._prog_canvas.create_text(w // 2, h // 2, text=f"{pct}%",
+                                       fill="#ffe1e4", font=("Consolas", 11, "bold"))
 
     def _draw_scan_loading(self, pct, phase):
         if not hasattr(self, '_hw_loading_canvas'):
@@ -6446,6 +6530,120 @@ if ($gamesTaskOn) { $score += 10 }
         except Exception as e:
             return '', str(e), 1
 
+    def _on_junk_clean_click(self):
+        if self._junk_clean_running:
+            return
+
+        if self._running or self._opt_revert_running:
+            messagebox.showwarning("Aguarde", "Finalize a operação atual antes de limpar resíduos.")
+            return
+
+        self._junk_clean_running = True
+        self._stop_junk_clean_button_animation()
+        if self._junk_clean_btn:
+            self._junk_clean_btn.configure(state='disabled', text='⏳  LIMPANDO RESÍDUOS...')
+        if self._junk_clean_hint_label:
+            self._junk_clean_hint_label.configure(text='Limpando TEMP, %temp%, Windows Temp, Prefetch e Lixeira...')
+
+        self._set_status('Limpando resíduos temporários do Windows...', YELLOW)
+        threading.Thread(target=self._do_junk_clean, daemon=True).start()
+
+    def _do_junk_clean(self):
+        targets = []
+        warnings = []
+        removed_count = 0
+        freed_bytes = 0
+
+        def _add_target(p):
+            if not p:
+                return
+            try:
+                pp = os.path.abspath(str(p))
+            except:
+                return
+            if pp not in targets and os.path.isdir(pp):
+                targets.append(pp)
+
+        def _dir_size(path):
+            total = 0
+            try:
+                for root, _dirs, files in os.walk(path):
+                    for fn in files:
+                        fp = os.path.join(root, fn)
+                        try:
+                            total += int(os.path.getsize(fp) or 0)
+                        except:
+                            pass
+            except:
+                pass
+            return total
+
+        _add_target(os.environ.get('TEMP'))
+        _add_target(os.environ.get('TMP'))
+        _add_target(os.path.join(os.environ.get('LOCALAPPDATA', ''), 'Temp'))
+        _add_target(os.path.join(os.environ.get('WINDIR', r'C:\Windows'), 'Temp'))
+        _add_target(os.path.join(os.environ.get('WINDIR', r'C:\Windows'), 'Prefetch'))
+
+        for base in targets:
+            try:
+                entries = os.listdir(base)
+            except Exception as e:
+                warnings.append(f"{base}: acesso negado ({e})")
+                continue
+
+            for name in entries:
+                p = os.path.join(base, name)
+                try:
+                    if os.path.isfile(p) or os.path.islink(p):
+                        try:
+                            freed_bytes += int(os.path.getsize(p) or 0)
+                        except:
+                            pass
+                        os.remove(p)
+                        removed_count += 1
+                    elif os.path.isdir(p):
+                        freed_bytes += _dir_size(p)
+                        shutil.rmtree(p, ignore_errors=False)
+                        removed_count += 1
+                except Exception as e:
+                    warnings.append(f"{p}: {str(e)[:90]}")
+
+        recycle_ok, recycle_err = self._run_ps_script(
+            'Clear-RecycleBin -Force -ErrorAction SilentlyContinue',
+            timeout=20
+        )
+        if not recycle_ok and recycle_err:
+            warnings.append(f"Lixeira: {recycle_err[:120]}")
+
+        self.root.after(0, lambda: self._finish_junk_clean(removed_count, freed_bytes, warnings))
+
+    def _finish_junk_clean(self, removed_count, freed_bytes, warnings):
+        self._junk_clean_running = False
+
+        if self._junk_clean_btn:
+            self._junk_clean_btn.configure(state='normal', text='🧹  LIMPEZA RÁPIDA DE RESÍDUOS')
+        self._start_junk_clean_button_animation()
+
+        freed_mb = float(freed_bytes) / (1024.0 * 1024.0)
+        if removed_count > 0:
+            if self._junk_clean_hint_label:
+                self._junk_clean_hint_label.configure(
+                    text=f'Limpeza concluída: {removed_count} itens removidos (~{freed_mb:.0f} MB).'
+                )
+            self._set_status('Resíduos temporários limpos com sucesso.', GREEN)
+            self._log(f"[✓] Limpeza residual concluída: {removed_count} itens | ~{freed_mb:.0f} MB liberados", 'ok')
+        else:
+            if self._junk_clean_hint_label:
+                self._junk_clean_hint_label.configure(
+                    text='Nada relevante para limpar no momento.'
+                )
+            self._set_status('Nenhum resíduo relevante encontrado.', YELLOW)
+            self._log('[~] Limpeza residual: nada para remover no momento', 'warn')
+
+        if warnings:
+            for w in warnings[:6]:
+                self._log(f"[!] {w}", 'warn')
+
     def _on_boot_opt_click(self):
         if self._boot_opt_running:
             return
@@ -6814,6 +7012,9 @@ if ($gamesTaskOn) { $score += 10 }
         self._opt_btn.configure(state='disabled', text="⏳  APLICANDO...", bg=GRAY)
         if self._opt_revert_btn:
             self._opt_revert_btn.configure(state='disabled', text='⏳  AGUARDE...')
+        if self._junk_clean_btn:
+            self._junk_clean_btn.configure(state='disabled')
+        self._stop_junk_clean_button_animation()
         self._btn_optimize.configure(state='disabled', text="⏳  APLICANDO...")
         self._show_page('log')
         self._set_status("Aplicando módulos marcados...", RED)
@@ -6858,6 +7059,9 @@ if ($gamesTaskOn) { $score += 10 }
         self._opt_btn.configure(state='normal', text="⚡  APLICAR MARCADOS", bg=RED)
         if self._opt_revert_btn:
             self._opt_revert_btn.configure(state='normal', text='↶  REVERTER OTIMIZAÇÕES GLOBAIS')
+        if self._junk_clean_btn and not self._junk_clean_running:
+            self._junk_clean_btn.configure(state='normal')
+            self._start_junk_clean_button_animation()
         self._btn_optimize.configure(state='normal', text="⚡  APLICAR MARCADOS")
         self._refresh_opt_modules_status_async()
         self._start_optimize_hero_animation()
@@ -6896,6 +7100,9 @@ if ($gamesTaskOn) { $score += 10 }
         if self._opt_revert_btn:
             self._opt_revert_btn.configure(state='disabled', text='⏳  REVERTENDO...')
         self._opt_btn.configure(state='disabled', text='⏳  AGUARDE...', bg=GRAY)
+        if self._junk_clean_btn:
+            self._junk_clean_btn.configure(state='disabled')
+        self._stop_junk_clean_button_animation()
         self._btn_optimize.configure(state='disabled', text='⏳  REVERTENDO...')
         self._show_page('log')
         self._set_status('Revertendo otimizações globais...', YELLOW)
@@ -6922,6 +7129,9 @@ if ($gamesTaskOn) { $score += 10 }
         self._opt_btn.configure(state='normal', text='⚡  APLICAR MARCADOS', bg=RED)
         if self._opt_revert_btn:
             self._opt_revert_btn.configure(state='normal', text='↶  REVERTER OTIMIZAÇÕES GLOBAIS')
+        if self._junk_clean_btn and not self._junk_clean_running:
+            self._junk_clean_btn.configure(state='normal')
+            self._start_junk_clean_button_animation()
         self._btn_optimize.configure(state='normal', text='⚡  APLICAR MARCADOS')
         self._refresh_opt_modules_status_async()
 

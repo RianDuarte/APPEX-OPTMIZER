@@ -1,5 +1,5 @@
 ﻿"""
-APEX OPTIMIZER - Ferramenta de desempenho para jogos no Windows
+APPEX OPTIMIZER - Ferramenta de desempenho para jogos no Windows
 Requer: Python 3.9+, tkinter (nativo), psutil, subprocess
 Execute como Administrador para funcionalidade completa.
 """
@@ -24,35 +24,71 @@ import urllib.request
 import urllib.error
 from datetime import datetime
 
-# â”€â”€â”€ Try to import psutil â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+_subprocess_run = subprocess.run
+_subprocess_popen = subprocess.Popen
+
+def _hidden_subprocess_kwargs(kwargs=None):
+    kwargs = dict(kwargs or {})
+    if os.name == 'nt':
+        if 'startupinfo' not in kwargs:
+            startupinfo = subprocess.STARTUPINFO()
+            startupinfo.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+            startupinfo.wShowWindow = 0
+            kwargs['startupinfo'] = startupinfo
+        if 'creationflags' not in kwargs:
+            kwargs['creationflags'] = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
+    return kwargs
+
+def _run_hidden(*args, **kwargs):
+    return _subprocess_run(*args, **_hidden_subprocess_kwargs(kwargs))
+
+def _popen_hidden(*args, **kwargs):
+    return _subprocess_popen(*args, **_hidden_subprocess_kwargs(kwargs))
+
+if os.name == 'nt':
+    subprocess.run = _run_hidden
+    subprocess.Popen = _popen_hidden
+
+try:
+    import winsound
+except ImportError:
+    winsound = None
+
+try:
+    from PIL import Image, ImageTk
+    PIL_OK = True
+except ImportError:
+    PIL_OK = False
+
+# ─── Try to import psutil ───────────────────────────────────────────────────
 try:
     import psutil
     PSUTIL_OK = True
 except ImportError:
     PSUTIL_OK = False
 
-# â”€â”€â”€ Constants â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-APP_NAME    = "APEX OPTIMIZER"
+# ─── Constants ────────────────────────────────────────────────────────────────
+APP_NAME    = "APPEX OPTIMIZER"
 APP_VERSION = "v2.0"
-BG          = "#0a0a0a"
-BG2         = "#111111"
-BG3         = "#181818"
-RED         = "#e63946"
-RED2        = "#ff4d5e"
-RED_DIM     = "#7a1a22"
-GRAY        = "#2a2a2a"
-GRAY2       = "#3a3a3a"
-WHITE       = "#f0f0f0"
-WHITE2      = "#aaaaaa"
+BG          = "#050608"
+BG2         = "#0b0d12"
+BG3         = "#11141b"
+RED         = "#ff1f2f"
+RED2        = "#ff5163"
+RED_DIM     = "#64111b"
+GRAY        = "#20242c"
+GRAY2       = "#313844"
+WHITE       = "#f5f7fb"
+WHITE2      = "#bcc2cf"
 GREEN       = "#39d353"
-YELLOW      = "#f4c430"
-FONT_TITLE  = ("Consolas", 22, "bold")
-FONT_HEAD   = ("Consolas", 13, "bold")
-FONT_BODY   = ("Consolas", 10)
-FONT_SMALL  = ("Consolas", 9)
-FONT_MONO   = ("Courier New", 9)
+YELLOW      = "#ffb000"
+FONT_TITLE  = ("Segoe UI Semibold", 28)
+FONT_HEAD   = ("Segoe UI Semibold", 17)
+FONT_BODY   = ("Segoe UI", 13)
+FONT_SMALL  = ("Segoe UI", 13)
+FONT_MONO   = ("Consolas", 11)
 
-# â”€â”€â”€ Admin check â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+# ─── Admin check ─────────────────────────────────────────────────────────────
 def is_admin():
     try:
         return ctypes.windll.shell32.IsUserAnAdmin()
@@ -65,22 +101,101 @@ def relaunch_as_admin():
     )
     sys.exit()
 
-# â”€â”€â”€ Hardware Detection â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+def configure_windows_dpi_awareness():
+    if platform.system() != 'Windows':
+        return
+
+    try:
+        # Per-monitor v2: renderiza nítido em escalas diferentes por monitor.
+        ctypes.windll.user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4))
+        return
+    except:
+        pass
+
+    try:
+        ctypes.windll.shcore.SetProcessDpiAwareness(2)
+        return
+    except:
+        pass
+
+    try:
+        ctypes.windll.user32.SetProcessDPIAware()
+    except:
+        pass
+
+def configure_tk_quality(root):
+    # Padroniza tipografia e escala para melhorar nitidez de texto/controles.
+    try:
+        root.option_add("*Font", "{Segoe UI} 13")
+        root.option_add("*Label.Font", "{Segoe UI} 13")
+        root.option_add("*Button.Font", "{Segoe UI} 13")
+        root.option_add("*Checkbutton.Font", "{Segoe UI} 13")
+        root.option_add("*Radiobutton.Font", "{Segoe UI} 13")
+        root.option_add("*Entry.Font", "{Segoe UI} 13")
+        root.option_add("*Listbox.Font", "{Segoe UI} 13")
+        root.option_add("*Menu.Font", "{Segoe UI} 13")
+    except:
+        pass
+
+    if platform.system() != 'Windows':
+        return
+
+    try:
+        get_dpi = getattr(ctypes.windll.user32, 'GetDpiForSystem', None)
+        if get_dpi is not None:
+            dpi = int(get_dpi())
+            scale = max(1.38, min(2.0, dpi / 96.0))
+            root.tk.call('tk', 'scaling', scale)
+    except:
+        pass
+
+# ─── Hardware Detection ───────────────────────────────────────────────────────
 class HardwareDetector:
     def __init__(self):
         self.info = {}
+        self._scan_started_at = time.monotonic()
+        self._scan_budget_sec = max(12.0, float((os.getenv('APPEX_HW_SCAN_BUDGET_SEC') or '32').strip() or '32'))
+        self._ps_disabled = False
+        self._ps_fail_streak = 0
 
-    def _run_ps(self, script, timeout=12):
+    def _remaining_budget(self):
+        try:
+            elapsed = time.monotonic() - self._scan_started_at
+            return max(0.0, self._scan_budget_sec - elapsed)
+        except:
+            return 0.0
+
+    def _run_ps(self, script, timeout=6):
+        if self._ps_disabled:
+            return ""
+
+        remain = self._remaining_budget()
+        if remain <= 0.5:
+            self._ps_disabled = True
+            return ""
+
+        timeout = max(1.0, min(float(timeout), remain - 0.2))
         try:
             r = subprocess.run(
                 ['powershell', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', script],
                 capture_output=True, text=True, timeout=timeout
             )
-            return (r.stdout or '').strip()
+            out = (r.stdout or '').strip()
+            if r.returncode != 0 and not out:
+                self._ps_fail_streak += 1
+                if self._ps_fail_streak >= 2:
+                    self._ps_disabled = True
+                return ""
+
+            self._ps_fail_streak = 0
+            return out
         except:
+            self._ps_fail_streak += 1
+            if self._ps_fail_streak >= 2:
+                self._ps_disabled = True
             return ""
 
-    def _run_ps_json(self, script, timeout=12):
+    def _run_ps_json(self, script, timeout=6):
         raw = self._run_ps(f"{script} | ConvertTo-Json -Compress", timeout=timeout)
         if not raw:
             return []
@@ -138,18 +253,23 @@ class HardwareDetector:
                 return ns
         return ""
 
-    def _detect_sensor_namespace_with_retry(self, retries=3, delay=1.0):
+    def _detect_sensor_namespace_with_retry(self, retries=2, delay=0.45):
         for _ in range(retries):
             ns = self._detect_sensor_namespace()
             if ns:
                 return ns
+            if self._remaining_budget() <= 1.0:
+                break
             time.sleep(delay)
         return ""
 
     def _wmic_csv_query(self, args):
         """Executa WMIC e interpreta a saída CSV usando nomes de cabeçalho."""
-        r = subprocess.run(args, capture_output=True, text=True, timeout=12)
-        raw = r.stdout.strip()
+        try:
+            r = subprocess.run(args, capture_output=True, text=True, timeout=6)
+            raw = r.stdout.strip()
+        except:
+            return []
         if not raw:
             return []
 
@@ -482,26 +602,29 @@ class HardwareDetector:
                 if status == 2:
                     active_list.append(full_text)
 
-            info['wifi_adapter'] = wifi_list[0] if wifi_list else 'NÃ£o detectado'
-            info['ethernet_adapter'] = eth_list[0] if eth_list else 'NÃ£o detectado'
+            info['wifi_adapter'] = wifi_list[0] if wifi_list else 'Não detectado'
+            info['ethernet_adapter'] = eth_list[0] if eth_list else 'Não detectado'
             info['network_adapters'] = ' | '.join(active_list[:3]) if active_list else (
-                ' | '.join((wifi_list + eth_list)[:3]) if (wifi_list or eth_list) else 'NÃ£o detectado'
+                ' | '.join((wifi_list + eth_list)[:3]) if (wifi_list or eth_list) else 'Não detectado'
             )
         except:
-            info['wifi_adapter'] = 'NÃ£o detectado'
-            info['ethernet_adapter'] = 'NÃ£o detectado'
-            info['network_adapters'] = 'NÃ£o detectado'
+            info['wifi_adapter'] = 'Não detectado'
+            info['ethernet_adapter'] = 'Não detectado'
+            info['network_adapters'] = 'Não detectado'
 
         log(f"[+] Windows: {info.get('os_version','?')}")
         log(f"[+] Rede: {info.get('network_adapters','?')}")
 
         # Backend opcional de sensores compatível com leituras de baixo nível no estilo HWMonitor.
-        info['sensor_namespace'] = self._detect_sensor_namespace_with_retry(retries=5, delay=0.8)
+        if self._remaining_budget() > 1.0:
+            info['sensor_namespace'] = self._detect_sensor_namespace_with_retry(retries=2, delay=0.45)
+        else:
+            info['sensor_namespace'] = ''
 
         self.info = info
         return info
 
-# â”€â”€â”€ AI Analysis Engine â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+# ─── AI Analysis Engine ───────────────────────────────────────────────────────
 class AIAnalyzer:
     def analyze(self, hw: dict) -> dict:
         # Modo padrão: análise offline totalmente embarcada (sem chave, sem instalação).
@@ -579,7 +702,7 @@ class AIAnalyzer:
             clean_recs.append({
                 'priority': str(item.get('priority', 'INFO')).strip()[:20],
                 'category': str(item.get('category', 'GERAL')).strip()[:40],
-                'action': str(item.get('action', 'Sem recomendaÃ§Ã£o')).strip()[:220],
+                'action': str(item.get('action', 'Sem recomendação')).strip()[:220],
                 'detail': str(item.get('detail', '')).strip()[:360],
             })
 
@@ -597,11 +720,11 @@ class AIAnalyzer:
         timeout_s = int((os.getenv('APEX_AI_TIMEOUT_SEC') or '18').strip() or '18')
 
         prompt = (
-            "VocÃª Ã© um analisador de hardware para jogos competitivos. "
-            "Analise o JSON de hardware recebido e responda SOMENTE com JSON vÃ¡lido no formato: "
+            "Você é um analisador de hardware para jogos competitivos. "
+            "Analise o JSON de hardware recebido e responda SOMENTE com JSON válido no formato: "
             "{\"tier\":\"HIGH-END|MID-RANGE|ENTRY-LEVEL\",\"recommendations\":[{"
-            "\"priority\":\"CRÃTICO|ALTO|MÃ‰DIO|INFO\",\"category\":\"...\",\"action\":\"...\",\"detail\":\"...\"}]} "
-            "Use no mÃ¡ximo 8 recomendaÃ§Ãµes, objetivas e acionÃ¡veis, em portuguÃªs brasileiro."
+            "\"priority\":\"CRÍTICO|ALTO|MÉDIO|INFO\",\"category\":\"...\",\"action\":\"...\",\"detail\":\"...\"}]} "
+            "Use no máximo 8 recomendações, objetivas e acionáveis, em português brasileiro."
         )
 
         body = {
@@ -657,11 +780,11 @@ class AIAnalyzer:
         timeout_s = int((os.getenv('APEX_LOCAL_AI_TIMEOUT_SEC') or '8').strip() or '8')
 
         prompt = (
-            "VocÃª Ã© um analisador de hardware para jogos competitivos. "
-            "Responda SOMENTE com JSON vÃ¡lido no formato: "
+            "Você é um analisador de hardware para jogos competitivos. "
+            "Responda SOMENTE com JSON válido no formato: "
             "{\"tier\":\"HIGH-END|MID-RANGE|ENTRY-LEVEL\",\"recommendations\":[{"
-            "\"priority\":\"CRÃTICO|ALTO|MÃ‰DIO|INFO\",\"category\":\"...\",\"action\":\"...\",\"detail\":\"...\"}]} "
-            "No mÃ¡ximo 8 recomendaÃ§Ãµes, objetivas, portuguÃªs do Brasil."
+            "\"priority\":\"CRÍTICO|ALTO|MÉDIO|INFO\",\"category\":\"...\",\"action\":\"...\",\"detail\":\"...\"}]} "
+            "No máximo 8 recomendações, objetivas, português do Brasil."
         )
 
         body = {
@@ -740,77 +863,100 @@ class AIAnalyzer:
         profile['ram_mhz'] = ram_mhz
         profile['intel_gen'] = intel_gen
 
+        try:
+            tweak_state = self._get_inputlag_tweak_state()
+        except:
+            tweak_state = {}
+        games_task_on = bool(tweak_state.get('games_task', False))
+
         if ram_gb < 12:
             recs.append({
-                'priority': 'CRÃTICO',
+                'priority': 'CRÍTICO',
                 'category': 'RAM',
                 'action': 'RAM insuficiente para jogos competitivos.',
-                'detail': f'VocÃª tem cerca de {ram_gb:.1f}GB. Recomendado: mÃ­nimo 16GB para estabilidade em jogos atuais.'
+                'detail': f'Você tem cerca de {ram_gb:.1f}GB. Recomendado: mínimo 16GB para estabilidade em jogos atuais.'
             })
         elif ram_gb < 15.5:
             recs.append({
                 'priority': 'ALTO',
                 'category': 'RAM',
-                'action': 'RAM prÃ³xima do limite para jogos competitivos.',
-                'detail': f'Com ~{ram_gb:.1f}GB, pode haver uso elevado de paginaÃ§Ã£o em jogos pesados e multitarefa.'
+                'action': 'RAM próxima do limite para jogos competitivos.',
+                'detail': f'Com ~{ram_gb:.1f}GB, pode haver uso elevado de paginação em jogos pesados e multitarefa.'
             })
         elif ram_gb < 16 and ram_used_pct >= 75:
             recs.append({
-                'priority': 'MÃ‰DIO',
+                'priority': 'MÉDIO',
                 'category': 'RAM',
-                'action': 'RAM detectada prÃ³xima de 16GB.',
-                'detail': f'Leitura atual: {ram_gb:.1f}GB com uso alto ({ram_used_pct:.0f}%). Isso pode causar paginaÃ§Ã£o em multitarefa/jogos.'
+                'action': 'RAM detectada próxima de 16GB.',
+                'detail': f'Leitura atual: {ram_gb:.1f}GB com uso alto ({ram_used_pct:.0f}%). Isso pode causar paginação em multitarefa/jogos.'
             })
 
         if ram_mhz > 0 and ram_mhz < 2666:
             recs.append({
-                'priority': 'MÃ‰DIO',
+                'priority': 'MÉDIO',
                 'category': 'RAM',
-                'action': f'RAM a {ram_mhz}MHz â€” ative XMP/EXPO na BIOS.',
-                'detail': 'Acesse a BIOS, ative XMP (Intel) ou EXPO (AMD) para usar a velocidade mÃ¡xima da RAM.'
+                'action': f'RAM a {ram_mhz}MHz — ative XMP/EXPO na BIOS.',
+                'detail': 'Acesse a BIOS, ative XMP (Intel) ou EXPO (AMD) para usar a velocidade máxima da RAM.'
             })
 
         if is_intel and intel_gen >= 12:
             recs.append({
-                'priority': 'MÃ‰DIO',
+                'priority': 'MÉDIO',
                 'category': 'CPU',
-                'action': 'Intel 12Âª+ detectado â€” ajuste de afinidade pode ajudar em alguns jogos.',
-                'detail': 'NÃ£o Ã© regra geral. Teste afinidade/perfil por jogo antes de considerar mudanÃ§as de BIOS/E-cores.'
+                'action': 'Intel 12ª+ detectado — ajuste de afinidade pode ajudar em alguns jogos.',
+                'detail': 'Não é regra geral. Teste afinidade/perfil por jogo antes de considerar mudanças de BIOS/E-cores.'
             })
 
         if is_amd:
             recs.append({
                 'priority': 'INFO',
                 'category': 'CPU',
-                'action': 'AMD detectado â€” ativar CPPC Preferred Cores e BIOS Precision Boost.',
-                'detail': 'Certifique-se que CPPC estÃ¡ ativo na BIOS para maximizar clock boost do Ryzen.'
+                'action': 'AMD detectado — ativar CPPC Preferred Cores e BIOS Precision Boost.',
+                'detail': 'Certifique-se que CPPC está ativo na BIOS para maximizar clock boost do Ryzen.'
             })
 
         if is_nvidia:
+            if games_task_on:
+                action_txt = 'NVIDIA detectada — priorização de GPU/CPU para jogos já está ativa no Windows.'
+                detail_txt = (
+                    'Se quiser ajuste extra no driver: NVIDIA App/Painel NVIDIA > Gerenciar configurações 3D > '
+                    'Modo de gerenciamento de energia = Preferir desempenho máximo (Global ou por jogo).'
+                )
+            else:
+                action_txt = 'NVIDIA detectada — falta ajustar perfil de desempenho para jogos.'
+                detail_txt = (
+                    'No app: APLICAR > marque "Prioridade máxima para jogos (GPU/CPU scheduler)" e aplique. '
+                    'No driver: NVIDIA App/Painel NVIDIA > Gerenciar configurações 3D > '
+                    'Modo de gerenciamento de energia = Preferir desempenho máximo.'
+                )
+
             recs.append({
                 'priority': 'INFO',
                 'category': 'GPU',
-                'action': 'NVIDIA detectado â€” ativar Modo de Desempenho no Painel NVIDIA.',
-                'detail': 'Painel NVIDIA > Gerenciar configuraÃ§Ãµes 3D > Modo de energia: Desempenho mÃ¡ximo.'
+                'action': action_txt,
+                'detail': detail_txt
             })
 
         if is_amd_gpu:
             recs.append({
                 'priority': 'INFO',
                 'category': 'GPU',
-                'action': 'AMD GPU detectada â€” ativar Radeon Anti-Lag + SAM (Smart Access Memory).',
-                'detail': 'AMD Software > Gaming > AMD Anti-Lag. SAM requer CPU AMD + placa-mÃ£e com suporte.'
+                'action': 'AMD GPU detectada — ajuste perfil de baixa latência no driver.',
+                'detail': (
+                    'AMD Software: Adrenalin > Jogos (Gaming) > Anti-Lag. '
+                    'Opcional: Radeon Boost/Chill por jogo. SAM exige suporte de BIOS/placa-mãe.'
+                )
             })
 
         profile['recommendations'] = recs
         return profile
 
-# â”€â”€â”€ Optimization Modules â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+# ─── Optimization Modules ─────────────────────────────────────────────────────
 class Optimizer:
     def __init__(self, log_cb, progress_cb, ask_cb):
         self.log = log_cb
         self.progress = progress_cb
-        self.ask = ask_cb       # ask_cb(título, pergunta) -> bool
+        self.ask = ask_cb       # ask_cb(title, question) -> bool
         self._state_reg_path = "HKLM:\\SOFTWARE\\ApexOptimizer\\State"
 
     def run_ps(self, script: str, desc: str = "") -> bool:
@@ -852,9 +998,9 @@ class Optimizer:
         for k, v in (flags or {}).items():
             self.set_state_flag(str(k), bool(v))
 
-    # â”€â”€ 1. Power Plan â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+    # ── 1. Power Plan ──────────────────────────────────────────────────────────
     def apply_power_plan(self):
-        self.log("[âš¡] Configurando plano de energia mÃ¡ximo...", "head")
+        self.log("[⚡] Configurando plano de energia máximo...", "head")
 
         # Desbloquear plano oculto Ultimate Performance
         self.run_ps(
@@ -870,7 +1016,7 @@ class Optimizer:
         )
         guid = None
         for line in r.stdout.split('\n'):
-            if 'Ultimate' in line or 'Desempenho MÃ¡ximo' in line or 'alto desempenho' in line.lower():
+            if 'Ultimate' in line or 'Desempenho Máximo' in line or 'alto desempenho' in line.lower():
                 m = re.search(r'([0-9a-fA-F-]{36})', line)
                 if m:
                     guid = m.group(1)
@@ -878,11 +1024,11 @@ class Optimizer:
 
         if guid:
             self.run_cmd(f'powercfg /setactive {guid}', "Ativar Ultimate Performance")
-            self.log(f"[âœ“] Plano Ultimate Performance ativado: {guid}", "ok")
+            self.log(f"[✓] Plano Ultimate Performance ativado: {guid}", "ok")
         else:
             # Fallback para High Performance
             self.run_cmd('powercfg /setactive 8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c')
-            self.log("[âœ“] Plano Alto Desempenho ativado (fallback)", "ok")
+            self.log("[✓] Plano Alto Desempenho ativado (fallback)", "ok")
 
         # Definir mínimo/máximo de CPU para 100%
         self.run_ps(
@@ -893,7 +1039,7 @@ class Optimizer:
             'powercfg /setactive SCHEME_CURRENT',
             "CPU 100%"
         )
-        self.log("[âœ“] CPU mÃ­nimo/mÃ¡ximo em 100% + C-States/Core Parking ajustados", "ok")
+        self.log("[✓] CPU mínimo/máximo em 100% + C-States/Core Parking ajustados", "ok")
 
         # Desativar suspensão seletiva de USB
         self.run_ps(
@@ -901,12 +1047,12 @@ class Optimizer:
             '48e6b7a6-50f5-4782-a5d4-53bb8f07e226 0; powercfg /setactive SCHEME_CURRENT',
             "Desativar USB suspend"
         )
-        self.log("[âœ“] SuspensÃ£o seletiva USB desativada", "ok")
+        self.log("[✓] Suspensão seletiva USB desativada", "ok")
         self.progress(10)
 
-    # â”€â”€ 2. Remove Bloatware â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+    # ── 2. Remove Bloatware ────────────────────────────────────────────────────
     def remove_bloatware(self):
-        self.log("[ðŸ§¹] Removendo apps desnecessÃ¡rios...", "head")
+        self.log("[🧹] Removendo apps desnecessários...", "head")
 
         apps = [
             # Xbox
@@ -917,9 +1063,17 @@ class Optimizer:
             "Microsoft.XboxConsoleCompanion",
             # Cortana / Pesquisa
             "Microsoft.549981C3F5F10",  # Cortana
+            # IA / Copilot / Recall (varia por build do Windows)
+            "Microsoft.Copilot",
+            "Microsoft.WindowsCopilot",
+            "Microsoft.Windows.Ai.Copilot.Provider",
+            "MicrosoftWindows.Client.CBS",
+            "MicrosoftWindows.Client.AIXHost",
+            "MicrosoftWindows.Client.AI",
+            "MicrosoftWindows.Client.Recall",
             # Widgets
             "MicrosoftWindows.Client.WebExperience",
-            # OneDrive (todo o sistema)
+            # OneDrive (system-wide)
             "Microsoft.OneDrive",
             # Office / Chat do Teams
             "MicrosoftTeams", "Microsoft.Teams",
@@ -970,7 +1124,7 @@ class Optimizer:
             )
             removed += 1
             if removed % 5 == 0:
-                self.log(f"  â†’ Removidos {removed}/{len(apps)} apps...", "info")
+                self.log(f"  → Removidos {removed}/{len(apps)} apps...", "info")
 
         # Remover executável do OneDrive
         self.run_cmd(
@@ -980,23 +1134,35 @@ class Optimizer:
             "Remover OneDrive"
         )
 
-        self.log(f"[âœ“] {len(apps)} apps processados/removidos", "ok")
+        self.log(f"[✓] {len(apps)} apps processados/removidos", "ok")
+
+        # Políticas para reduzir recursos de IA no shell do Windows (quando suportado).
+        self.run_ps(
+            '$p = "HKCU:\\Software\\Policies\\Microsoft\\Windows\\WindowsCopilot"; '
+            'If (-Not (Test-Path $p)) { New-Item -Path $p -Force | Out-Null }; '
+            'Set-ItemProperty -Path $p -Name "TurnOffWindowsCopilot" -Type DWord -Value 1 -Force -ErrorAction SilentlyContinue; '
+            '$p2 = "HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows\\WindowsAI"; '
+            'If (-Not (Test-Path $p2)) { New-Item -Path $p2 -Force | Out-Null }; '
+            'Set-ItemProperty -Path $p2 -Name "DisableAIDataAnalysis" -Type DWord -Value 1 -Force -ErrorAction SilentlyContinue',
+            "Políticas anti-IA"
+        )
+
         self.progress(25)
 
-    # â”€â”€ 3. Disable Services â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+    # ── 3. Disable Services ────────────────────────────────────────────────────
     def disable_services(self, disable_print_spooler=False):
-        self.log("[âš™ï¸] Desativando serviÃ§os desnecessÃ¡rios...", "head")
+        self.log("[⚙ï¸] Desativando serviços desnecessários...", "head")
 
         services = {
             'SysMain':       'SysMain (Superfetch)',
-            'WSearch':       'Windows Search (indexaÃ§Ã£o)',
+            'WSearch':       'Windows Search (indexação)',
             'DiagTrack':     'DiagTrack (telemetria)',
             'dmwappushservice': 'WAP Push (telemetria)',
             'XblAuthManager': 'Xbox Auth Manager',
             'XblGameSave':   'Xbox Game Save',
             'XboxNetApiSvc': 'Xbox Network API',
             'XboxGipSvc':    'Xbox GIP Service',
-            'Fax':           'ServiÃ§o de Fax',
+            'Fax':           'Serviço de Fax',
             'RemoteRegistry':'Remote Registry',
             'RetailDemo':    'Modo Demo',
         }
@@ -1010,14 +1176,14 @@ class Optimizer:
                 capture_output=True, text=True, timeout=10
             )
             subprocess.run(['sc', 'stop', svc], capture_output=True, text=True, timeout=10)
-            status = "âœ“" if r.returncode == 0 else "~"
+            status = "✓" if r.returncode == 0 else "~"
             self.log(f"  [{status}] {name}", "ok" if r.returncode == 0 else "warn")
 
         self.progress(38)
 
-    # â”€â”€ 4. Visual & Input â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+    # ── 4. Visual & Input ──────────────────────────────────────────────────────
     def apply_visual_tweaks(self):
-        self.log("[ðŸŽ®] Aplicando tweaks visuais e de input...", "head")
+        self.log("[🎮] Aplicando tweaks visuais e de input...", "head")
 
         ps_script = r"""
 # Desativar aceleração do mouse
@@ -1068,17 +1234,17 @@ Set-ItemProperty -Path "HKCU:\Software\Microsoft\Windows\CurrentVersion\Backgrou
 Write-Output "OK"
 """
         result = self.run_ps(ps_script, "Tweaks visuais")
-        self.log("[âœ“] AceleraÃ§Ã£o do mouse desativada", "ok")
-        self.log("[âœ“] Efeitos visuais: melhor desempenho", "ok")
-        self.log("[âœ“] AnimaÃ§Ãµes do sistema desativadas", "ok")
-        self.log("[âœ“] Game Mode ativado", "ok")
-        self.log("[âœ“] GameDVR desativado", "ok")
-        self.log("[âœ“] Apps em segundo plano desativados", "ok")
+        self.log("[✓] Aceleração do mouse desativada", "ok")
+        self.log("[✓] Efeitos visuais: melhor desempenho", "ok")
+        self.log("[✓] Animações do sistema desativadas", "ok")
+        self.log("[✓] Game Mode ativado", "ok")
+        self.log("[✓] GameDVR desativado", "ok")
+        self.log("[✓] Apps em segundo plano desativados", "ok")
         self.progress(52)
 
-    # â”€â”€ 5. Disk / Memory â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+    # ── 5. Disk / Memory ──────────────────────────────────────────────────────
     def apply_disk_tweaks(self):
-        self.log("[ðŸ’¾] Otimizando disco e memÃ³ria...", "head")
+        self.log("[💾] Aplicando ajustes em disco e memória...", "head")
 
         # Desativar indexação no C:
         self.run_cmd('fsutil behavior set DisableLastAccess 1', "Disable last access")
@@ -1101,7 +1267,7 @@ Write-Output "OK"
         )
 
         # Limpar arquivos temporários
-        self.log("[ðŸ§¹] Limpando arquivos temporÃ¡rios...", "info")
+        self.log("[🧹] Limpando arquivos temporários...", "info")
         temp_paths = [
             '%TEMP%', '%TMP%',
             'C:\\Windows\\Temp',
@@ -1130,14 +1296,14 @@ Write-Output "OK"
             "Memory tweaks"
         )
 
-        self.log("[âœ“] Temp files limpos", "ok")
-        self.log("[âœ“] IndexaÃ§Ã£o e prefetch desativados", "ok")
-        self.log("[âœ“] CompressÃ£o do sistema desativada", "ok")
+        self.log("[✓] Temp files limpos", "ok")
+        self.log("[✓] Indexação e prefetch desativados", "ok")
+        self.log("[✓] Compressão do sistema desativada", "ok")
         self.progress(65)
 
-    # â”€â”€ 6. Network â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+    # ── 6. Network ────────────────────────────────────────────────────────────
     def apply_network_tweaks(self, disable_windows_update=False, set_global_dns=False):
-        self.log("[ðŸŒ] Otimizando rede...", "head")
+        self.log("[🌐] Aplicando ajustes de rede...", "head")
 
         # Remover limitação de banda (limite do Windows Update)
         self.run_ps(
@@ -1155,7 +1321,7 @@ Write-Output "OK"
                 '  Set-DnsClientServerAddress -InterfaceAlias $_.Name '
                 '  -ServerAddresses ("1.1.1.1","8.8.8.8") -ErrorAction SilentlyContinue '
                 '}',
-                "DNS rÃ¡pido"
+                "DNS rápido"
             )
 
         # Ajustes de TCP
@@ -1169,7 +1335,7 @@ Write-Output "OK"
         )
 
         if disable_windows_update:
-            self.log("[ðŸš«] Desativando Windows Update...", "info")
+            self.log("[🚫] Desativando Windows Update...", "info")
             services_wu = ['wuauserv', 'WaaSMedicSvc', 'UsoSvc', 'DoSvc']
             for svc in services_wu:
                 subprocess.run(['sc', 'config', svc, 'start=', 'disabled'],
@@ -1183,43 +1349,43 @@ Write-Output "OK"
                 'Set-ItemProperty -Path $p -Name "AUOptions" -Value 1 -Force',
                 "Desativar WU policy"
             )
-            self.log("[âœ“] Windows Update desativado", "ok")
+            self.log("[✓] Windows Update desativado", "ok")
         else:
             self.log("[~] Windows Update mantido (modo seguro)", "info")
 
-        self.log("[âœ“] Throttle de banda removido", "ok")
+        self.log("[✓] Throttle de banda removido", "ok")
         if set_global_dns:
-            self.log("[âœ“] DNS Cloudflare/Google configurado", "ok")
+            self.log("[✓] DNS Cloudflare/Google configurado", "ok")
         else:
-            self.log("[~] DNS mantido como estÃ¡ (compatibilidade universal)", "info")
-        self.log("[âœ“] TCP otimizado", "ok")
+            self.log("[~] DNS mantido como está (compatibilidade universal)", "info")
+        self.log("[✓] TCP otimizado", "ok")
         self.progress(78)
 
-    # â”€â”€ 7. Defender / Security â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+    # ── 7. Defender / Security ────────────────────────────────────────────────
     def apply_security_tweaks(self, disable_core_isolation=False,
                                disable_notifications=True,
                                disable_defender=False):
-        self.log("[ðŸ”’] Configurando seguranÃ§a...", "head")
+        self.log("[🔒] Configurando segurança...", "head")
 
         if disable_notifications:
             self.run_ps(
                 '$p = "HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows Defender\\UX Configuration"; '
                 'If (-Not (Test-Path $p)) { New-Item -Path $p -Force | Out-Null }; '
                 'Set-ItemProperty -Path $p -Name "Notification_Suppress" -Value 1 -Force',
-                "Desativar notificaÃ§Ãµes Defender"
+                "Desativar notificações Defender"
             )
-            self.log("[âœ“] NotificaÃ§Ãµes do Defender desativadas", "ok")
+            self.log("[✓] Notificações do Defender desativadas", "ok")
 
         if disable_core_isolation:
             self.run_ps(
                 '$p = "HKLM:\\SYSTEM\\CurrentControlSet\\Control\\DeviceGuard\\Scenarios\\HypervisorEnforcedCodeIntegrity"; '
                 'If (-Not (Test-Path $p)) { New-Item -Path $p -Force | Out-Null }; '
                 'Set-ItemProperty -Path $p -Name "Enabled" -Value 0 -Force -ErrorAction SilentlyContinue',
-                "Desativar isolamento de nÃºcleo"
+                "Desativar isolamento de núcleo"
             )
-            self.log("[âœ“] Isolamento de nÃºcleo desativado (requer reboot)", "ok")
+            self.log("[✓] Isolamento de núcleo desativado (requer reboot)", "ok")
         else:
-            self.log("[~] Isolamento de nÃºcleo mantido ativo", "info")
+            self.log("[~] Isolamento de núcleo mantido ativo", "info")
 
         if disable_defender:
             self.run_ps(
@@ -1230,15 +1396,15 @@ Write-Output "OK"
                 '-Name "TamperProtection" -Value 0 -Force -ErrorAction SilentlyContinue',
                 "Desativar Defender"
             )
-            self.log("[âš ï¸] Windows Defender desativado (risco de seguranÃ§a!)", "warn")
+            self.log("[⚠ï¸] Windows Defender desativado (risco de segurança!)", "warn")
         else:
             self.log("[~] Windows Defender mantido ativo (recomendado)", "ok")
 
         self.progress(88)
 
-    # â”€â”€ 8. Scheduler / GPU Priority â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+    # ── 8. Scheduler / GPU Priority ───────────────────────────────────────────
     def apply_gpu_scheduler(self):
-        self.log("[ðŸŽ®] Ativando HAGS e prioridade de GPU...", "head")
+        self.log("[🎮] Ativando HAGS e prioridade de GPU...", "head")
 
         self.run_ps(
             # Agendamento de GPU com aceleração de hardware
@@ -1257,97 +1423,115 @@ Write-Output "OK"
             "HAGS + GPU priority"
         )
 
-        self.log("[âœ“] Hardware GPU Scheduling ativado", "ok")
-        self.log("[âœ“] Prioridade de GPU/CPU para jogos maximizada", "ok")
-        self.log("[âœ“] Dynamic tick desativado (menor latÃªncia)", "ok")
+        self.log("[✓] Hardware GPU Scheduling ativado", "ok")
+        self.log("[✓] Prioridade de GPU/CPU para jogos maximizada", "ok")
+        self.log("[✓] Dynamic tick desativado (menor latência)", "ok")
         self.progress(95)
 
-    # â”€â”€ Full optimization sequence â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+    # ── Full optimization sequence ─────────────────────────────────────────────
     def run_full(self, options: dict):
-        self.log("â•" * 55, "sep")
-        self.log(f"  APEX OPTIMIZER â€” INICIANDO OTIMIZAÃ‡ÃƒO UNIVERSAL", "head")
+        self.log("═" * 55, "sep")
+        self.log(f"  APPEX OPTIMIZER — INICIANDO OTIMIZAÇÃO UNIVERSAL", "head")
         self.log(f"  {datetime.now().strftime('%d/%m/%Y %H:%M:%S')}", "info")
-        self.log("  Modo universal: sem preset por jogo, foco em compatibilidade e FPS estÃ¡vel.", "info")
-        self.log("â•" * 55, "sep")
+        self.log("  Modo universal: sem preset por jogo, foco em compatibilidade e FPS estável.", "info")
+        self.log("═" * 55, "sep")
 
         # Compatibilidade retroativa: se nenhuma opção for fornecida, habilitar todos os módulos seguros.
         if not options:
             options = {
-                'perf_power': True,
-                'perf_graphics': True,
+                'perf_power': False,
+                'remove_bloatware': False,
+                'disable_services': False,
+                'perf_graphics': False,
                 'force_hags': False,
-                'perf_input': True,
-                'perf_network': True,
-                'perf_tcp_latency': True,
-                'perf_kernel_sched': True,
-                'perf_mpo_fix': True,
-                'perf_storage': True,
-                'perf_visuals': True,
+                'perf_input': False,
+                'perf_network': False,
+                'perf_tcp_latency': False,
+                'perf_kernel_sched': False,
+                'perf_mpo_fix': False,
+                'perf_storage': False,
+                'perf_visuals': False,
                 'disable_wu': False,
                 'disable_core_isolation': False,
                 'disable_spooler': False,
                 'disable_defender': False,
-                'disable_defender_notifs': True,
+                'disable_defender_notifs': False,
             }
 
-        if options.get('perf_power', True):
+        if options.get('perf_power', False):
             self.apply_power_plan()
         else:
             self.progress(18)
 
-        if options.get('perf_graphics', True):
+        if options.get('remove_bloatware', False):
+            self.remove_bloatware()
+        else:
+            self.progress(25)
+
+        if options.get('disable_services', False):
+            self.disable_services(disable_print_spooler=options.get('disable_spooler', False))
+        else:
+            self.progress(38)
+
+        if options.get('perf_graphics', False):
             self.apply_safe_gpu_profile(enable_hags=options.get('force_hags', False))
         else:
             self.progress(34)
 
-        if options.get('perf_input', True):
+        if options.get('perf_input', False):
             self.apply_safe_input_profile()
         else:
             self.progress(50)
 
-        self.apply_runtime_priority_profile()
+        if options.get('perf_runtime_priority', False):
+            self.apply_runtime_priority_profile()
 
-        if options.get('perf_network', True):
+        if options.get('perf_network', False):
             self.apply_network_tweaks(disable_windows_update=False, set_global_dns=False)
         else:
             self.progress(66)
 
-        self.apply_nic_low_latency_profile()
+        if options.get('perf_nic', False):
+            self.apply_nic_low_latency_profile()
 
-        if options.get('perf_tcp_latency', True):
+        if options.get('perf_tcp_latency', False):
             self.apply_tcp_low_latency_profile()
 
-        if options.get('perf_kernel_sched', True):
+        if options.get('perf_kernel_sched', False):
             self.apply_kernel_scheduler_profile()
 
-        if options.get('perf_mpo_fix', True):
+        if options.get('perf_mpo_fix', False):
             self.apply_mpo_disable_profile()
 
-        if options.get('perf_storage', True):
+        if options.get('perf_storage', False):
             self.apply_safe_storage_profile()
         else:
             self.progress(82)
 
-        if options.get('perf_visuals', True):
+        if options.get('perf_visuals', False):
             self.apply_visual_tweaks()
         else:
             self.progress(94)
 
-        self.apply_safe_stability_profile()
+        if options.get('perf_stability', False):
+            self.apply_safe_stability_profile()
         self.apply_legacy_advanced_options(options)
 
         # Persistir marcadores de estado dos módulos para tornar a verificação pós-reinicialização confiável.
         state_flags = {
-            'perf_power': bool(options.get('perf_power', True)),
-            'perf_graphics': bool(options.get('perf_graphics', True)),
+            'perf_power': bool(options.get('perf_power', False)),
+            'perf_graphics': bool(options.get('perf_graphics', False)),
             'force_hags': bool(options.get('force_hags', False)),
-            'perf_input': bool(options.get('perf_input', True)),
-            'perf_network': bool(options.get('perf_network', True)),
-            'perf_tcp_latency': bool(options.get('perf_tcp_latency', True)),
-            'perf_kernel_sched': bool(options.get('perf_kernel_sched', True)),
-            'perf_mpo_fix': bool(options.get('perf_mpo_fix', True)),
-            'perf_storage': bool(options.get('perf_storage', True)),
-            'perf_visuals': bool(options.get('perf_visuals', True)),
+            'perf_input': bool(options.get('perf_input', False)),
+            'perf_runtime_priority': bool(options.get('perf_runtime_priority', False)),
+            'perf_network': bool(options.get('perf_network', False)),
+            'perf_nic': bool(options.get('perf_nic', False)),
+            'perf_tcp_latency': bool(options.get('perf_tcp_latency', False)),
+            'perf_kernel_sched': bool(options.get('perf_kernel_sched', False)),
+            'perf_mpo_fix': bool(options.get('perf_mpo_fix', False)),
+            'perf_storage': bool(options.get('perf_storage', False)),
+            'perf_visuals': bool(options.get('perf_visuals', False)),
+            'perf_stability': bool(options.get('perf_stability', False)),
             'disable_wu': bool(options.get('disable_wu', False)),
             'disable_core_isolation': bool(options.get('disable_core_isolation', False)),
             'disable_spooler': bool(options.get('disable_spooler', False)),
@@ -1357,13 +1541,13 @@ Write-Output "OK"
         self.set_state_flags(state_flags)
 
         self.progress(100)
-        self.log("â•" * 55, "sep")
-        self.log("  âœ… OTIMIZAÃ‡ÃƒO SEGURA CONCLUÃDA! REINICIE O PC.", "ok")
-        self.log("  Recomendado: Reiniciar para aplicar todas as mudanÃ§as.", "info")
-        self.log("â•" * 55, "sep")
+        self.log("═" * 55, "sep")
+        self.log("  ✅ OTIMIZAÇÃO SEGURA CONCLUÍDA! REINICIE O PC.", "ok")
+        self.log("  Recomendado: Reiniciar para aplicar todas as mudanças.", "info")
+        self.log("═" * 55, "sep")
 
     def apply_safe_gpu_profile(self, enable_hags=False):
-        self.log("[ðŸŽ®] Aplicando perfil de GPU seguro para jogos...", "head")
+        self.log("[🎮] Aplicando perfil de GPU seguro para jogos...", "head")
         base_script = (
             '$p = "HKLM:\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Multimedia\\SystemProfile\\Tasks\\Games"; '
             'If (-Not (Test-Path $p)) { New-Item -Path $p -Force | Out-Null }; '
@@ -1384,13 +1568,13 @@ Write-Output "OK"
 
         self.run_ps(script, "Perfil seguro de GPU")
         if enable_hags:
-            self.log("[âœ“] HAGS habilitado + prioridade de jogos aplicada", "ok")
+            self.log("[✓] HAGS habilitado + prioridade de jogos aplicada", "ok")
         else:
-            self.log("[âœ“] Prioridade de jogos aplicada (HAGS preservado para compatibilidade)", "ok")
+            self.log("[✓] Prioridade de jogos aplicada (HAGS preservado para compatibilidade)", "ok")
         self.progress(34)
 
     def apply_safe_input_profile(self):
-        self.log("[ðŸ–±ï¸] Aplicando perfil de input seguro (baixa latÃªncia)...", "head")
+        self.log("[🖱️] Aplicando perfil de input seguro (baixa latência)...", "head")
         self.run_ps(
             'Set-ItemProperty -Path "HKCU:\\Control Panel\\Mouse" -Name "MouseSpeed" -Value "0" -Force; '
             'Set-ItemProperty -Path "HKCU:\\Control Panel\\Mouse" -Name "MouseThreshold1" -Value "0" -Force; '
@@ -1402,11 +1586,11 @@ Write-Output "OK"
             'Set-ItemProperty -Path "HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Power\\PowerThrottling" -Name "PowerThrottlingOff" -Type DWord -Value 1 -Force -ErrorAction SilentlyContinue',
             "Perfil seguro de input"
         )
-        self.log("[âœ“] Mouse raw, Game Mode e latÃªncia de sistema ajustados", "ok")
+        self.log("[✓] Mouse raw, Game Mode e latência de sistema ajustados", "ok")
         self.progress(50)
 
     def apply_safe_storage_profile(self):
-        self.log("[ðŸ’¾] Aplicando perfil de disco/memÃ³ria seguro...", "head")
+        self.log("[💾] Aplicando perfil de disco/memória seguro...", "head")
         self.run_cmd('fsutil behavior set DisableLastAccess 1', "Disable last access")
         self.run_cmd('compact /CompactOs:never 2>nul', "Disable compact OS")
 
@@ -1426,13 +1610,13 @@ Write-Output "OK"
             '-Name "ClearPageFileAtShutdown" -Value 0 -Force -ErrorAction SilentlyContinue; '
             'Set-ItemProperty -Path "HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Memory Management" '
             '-Name "LargeSystemCache" -Value 0 -Force -ErrorAction SilentlyContinue',
-            "Perfil seguro de memÃ³ria"
+            "Perfil seguro de memória"
         )
-        self.log("[âœ“] Limpeza de temporÃ¡rios e memÃ³ria segura aplicadas", "ok")
+        self.log("[✓] Limpeza de temporários e memória segura aplicadas", "ok")
         self.progress(82)
 
     def apply_safe_stability_profile(self):
-        self.log("[ðŸ›¡ï¸] Aplicando ajustes finais de estabilidade segura...", "head")
+        self.log("[🛡️] Aplicando ajustes finais de estabilidade segura...", "head")
         self.run_ps(
             '$p = "HKLM:\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Multimedia\\SystemProfile"; '
             'If (-Not (Test-Path $p)) { New-Item -Path $p -Force | Out-Null }; '
@@ -1440,11 +1624,11 @@ Write-Output "OK"
             'Set-ItemProperty -Path $p -Name "SystemResponsiveness" -Type DWord -Value 0 -Force -ErrorAction SilentlyContinue',
             "Estabilidade segura"
         )
-        self.log("[âœ“] Perfil de estabilidade/throughput aplicado", "ok")
+        self.log("[✓] Perfil de estabilidade/throughput aplicado", "ok")
         self.progress(98)
 
     def apply_runtime_priority_profile(self):
-        self.log("[ðŸš€] Aplicando perfil universal de prioridade em runtime...", "head")
+        self.log("[🚀] Aplicando perfil universal de prioridade em runtime...", "head")
         self.run_ps(
             '$targets = @("javaw","java","Minecraft.Windows","Lunar Client","HD-Player","AppPlayer","AndroidEmulatorEn","dnplayer","NemuPlayer","aow_exe"); '
             'Get-Process -ErrorAction SilentlyContinue | ForEach-Object { '
@@ -1454,22 +1638,22 @@ Write-Output "OK"
             '}',
             "Prioridade runtime"
         )
-        self.log("[âœ“] Prioridade HIGH aplicada para processos de jogo/emulador detectados", "ok")
+        self.log("[✓] Prioridade HIGH aplicada para processos de jogo/emulador detectados", "ok")
 
     def apply_nic_low_latency_profile(self):
-        self.log("[ðŸŒ] Aplicando perfil universal de baixa latÃªncia na rede...", "head")
+        self.log("[🌐] Aplicando perfil universal de baixa latência na rede...", "head")
         self.run_ps(
             'Get-NetAdapter -Physical -ErrorAction SilentlyContinue | '
             'Where-Object {$_.Status -eq "Up"} | ForEach-Object { '
             '  try { Set-NetAdapterAdvancedProperty -Name $_.Name -DisplayName "Interrupt Moderation" -DisplayValue "Disabled" -NoRestart -ErrorAction SilentlyContinue } catch {}; '
             '  try { Set-NetAdapterAdvancedProperty -Name $_.Name -RegistryKeyword "*InterruptModeration" -RegistryValue 0 -NoRestart -ErrorAction SilentlyContinue } catch {} '
             '}',
-            "NIC baixa latÃªncia"
+            "NIC baixa latência"
         )
-        self.log("[âœ“] NIC ajustada para latÃªncia baixa (quando suportado)", "ok")
+        self.log("[✓] NIC ajustada para latência baixa (quando suportado)", "ok")
 
     def apply_tcp_low_latency_profile(self):
-        self.log("[ðŸŒ] Aplicando TCP low-latency (Nagle OFF)...", "head")
+        self.log("[🌐] Aplicando TCP low-latency (Nagle OFF)...", "head")
         self.run_ps(
             '$ifaces = Get-ChildItem "HKLM:\\SYSTEM\\CurrentControlSet\\Services\\Tcpip\\Parameters\\Interfaces" -ErrorAction SilentlyContinue; '
             'foreach ($i in $ifaces) { '
@@ -1479,25 +1663,25 @@ Write-Output "OK"
             '}',
             "TCP low-latency"
         )
-        self.log("[âœ“] Nagle/Delayed ACK ajustados para baixa latÃªncia", "ok")
+        self.log("[✓] Nagle/Delayed ACK ajustados para baixa latência", "ok")
 
     def apply_kernel_scheduler_profile(self):
-        self.log("[ðŸ§ ] Aplicando perfil do escalonador do kernel...", "head")
+        self.log("[🧠] Aplicando perfil do escalonador do kernel...", "head")
         self.run_ps(
             'Set-ItemProperty -Path "HKLM:\\SYSTEM\\CurrentControlSet\\Control\\PriorityControl" '
             '-Name "Win32PrioritySeparation" -Type DWord -Value 38 -Force -ErrorAction SilentlyContinue',
             "Kernel scheduler"
         )
-        self.log("[âœ“] Win32PrioritySeparation otimizado para foreground", "ok")
+        self.log("[✓] Win32PrioritySeparation otimizado para foreground", "ok")
 
     def apply_mpo_disable_profile(self):
-        self.log("[ðŸŽ¯] Aplicando correÃ§Ã£o MPO (anti-stutter/flicker)...", "head")
+        self.log("[🎯] Aplicando correção MPO (anti-stutter/flicker)...", "head")
         self.run_ps(
             'If (-Not (Test-Path "HKLM:\\SOFTWARE\\Microsoft\\Windows\\Dwm")) { New-Item -Path "HKLM:\\SOFTWARE\\Microsoft\\Windows\\Dwm" -Force | Out-Null }; '
             'Set-ItemProperty -Path "HKLM:\\SOFTWARE\\Microsoft\\Windows\\Dwm" -Name "OverlayTestMode" -Type DWord -Value 5 -Force',
             "Disable MPO"
         )
-        self.log("[âœ“] MPO desativado (requer reinÃ­cio)", "ok")
+        self.log("[✓] MPO desativado (requer reinício)", "ok")
 
     def apply_legacy_advanced_options(self, options: dict):
         # Manter compatibilidade com opções legadas de versões anteriores.
@@ -1505,12 +1689,12 @@ Write-Output "OK"
             return
 
         if options.get('disable_spooler', False):
-            self.log("[âš™ï¸] OpÃ§Ã£o legada: desativando Print Spooler...", "info")
+            self.log("[⚙ï¸] Opção legada: desativando Print Spooler...", "info")
             subprocess.run(['sc', 'config', 'Spooler', 'start=', 'disabled'], capture_output=True, text=True, timeout=10)
             subprocess.run(['sc', 'stop', 'Spooler'], capture_output=True, text=True, timeout=10)
 
         if options.get('disable_wu', False):
-            self.log("[âš™ï¸] OpÃ§Ã£o legada: desativando Windows Update...", "warn")
+            self.log("[⚙ï¸] Opção legada: desativando Windows Update...", "warn")
             services_wu = ['wuauserv', 'WaaSMedicSvc', 'UsoSvc', 'DoSvc']
             for svc in services_wu:
                 subprocess.run(['sc', 'config', svc, 'start=', 'disabled'], capture_output=True, timeout=10)
@@ -1532,14 +1716,14 @@ Write-Output "OK"
                 'foreach ($t in $tasks) { schtasks /Change /TN $t /Disable 2>$null | Out-Null }',
                 "Desativar WU policy"
             )
-            self.log("[âœ“] WU persistente: serviÃ§os + policy + tarefas de update desativadas", "ok")
+            self.log("[✓] WU persistente: serviços + policy + tarefas de update desativadas", "ok")
 
         if options.get('disable_defender_notifs', True):
             self.run_ps(
                 '$p = "HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows Defender\\UX Configuration"; '
                 'If (-Not (Test-Path $p)) { New-Item -Path $p -Force | Out-Null }; '
                 'Set-ItemProperty -Path $p -Name "Notification_Suppress" -Value 1 -Force',
-                "Desativar notificaÃ§Ãµes Defender"
+                "Desativar notificações Defender"
             )
 
         if options.get('disable_core_isolation', False):
@@ -1547,7 +1731,7 @@ Write-Output "OK"
                 '$p = "HKLM:\\SYSTEM\\CurrentControlSet\\Control\\DeviceGuard\\Scenarios\\HypervisorEnforcedCodeIntegrity"; '
                 'If (-Not (Test-Path $p)) { New-Item -Path $p -Force | Out-Null }; '
                 'Set-ItemProperty -Path $p -Name "Enabled" -Value 0 -Force -ErrorAction SilentlyContinue',
-                "Desativar isolamento de nÃºcleo"
+                "Desativar isolamento de núcleo"
             )
 
         if options.get('disable_defender', False):
@@ -1561,10 +1745,10 @@ Write-Output "OK"
             )
 
     def revert_full(self):
-        self.log("â•" * 55, "sep")
-        self.log("  APEX OPTIMIZER â€” REVERTENDO OTIMIZAÃ‡Ã•ES", "head")
-        self.log("  Restaurando padrÃ£o seguro do Windows (compatibilidade ampla).", "info")
-        self.log("â•" * 55, "sep")
+        self.log("═" * 55, "sep")
+        self.log("  APPEX OPTIMIZER — REVERTENDO OTIMIZAÇÕES", "head")
+        self.log("  Restaurando padrão seguro do Windows (compatibilidade ampla).", "info")
+        self.log("═" * 55, "sep")
 
         # 1) Padrões de energia
         self.run_cmd('powercfg /setactive 381b4222-f694-41f0-9685-ff5bb260df2e', "Plano equilibrado")
@@ -1669,20 +1853,61 @@ Write-Output "OK"
         })
 
         self.progress(100)
-        self.log("[âœ“] ReversÃ£o global aplicada. Reinicie para efetivar todos os ajustes.", "ok")
-        self.log("â•" * 55, "sep")
+        self.log("[✓] Reversão global aplicada. Reinicie para efetivar todos os ajustes.", "ok")
+        self.log("═" * 55, "sep")
 
-# â”€â”€â”€ Main GUI â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+# ─── Main GUI ─────────────────────────────────────────────────────────────────
 class ApexOptimizerApp:
     def __init__(self, root: tk.Tk):
         self.root = root
-        self.root.title(f"{APP_NAME} {APP_VERSION}")
+        self.root.title(APP_NAME)
         self.root.geometry("1080x700")
         self.root.minsize(900, 600)
         self.root.configure(bg=BG)
         self.root.resizable(True, True)
 
+        # Barra de janela personalizada (remove moldura branca nativa do Windows).
+        self._window_drag_anchor = None
+        self._window_start_xy = None
+        self._window_restore_geometry = "1080x700"
+        self._window_is_maximized = False
+        self._window_snap_state = None
+        self._snap_preview_win = None
+        self._snap_preview_mode = None
+        self._snap_preview_alpha = 0.0
+        self._snap_preview_target_alpha = 0.24
+        self._snap_preview_anim_job = None
+        self._snap_preview_speed = 0.35
+        self._last_drag_xy = None
+        self._last_drag_ts = 0.0
+        self._restore_chrome_after_minimize = False
+        self._app_icon_img = None
+        self._header_logo_img = None
+        self._logo_source_path = None
+        self._window_ctrl_icons = {}
+        self._btn_close_hover_job = None
+        self._window_chrome_line = None
+        self._window_feedback_job = None
+        self._window_feedback_phase = 0
+        self._ui_sound_enabled = True
+        self._ui_sound_var = None
+        self._app_minimized = False
+        self._appwindow_style_applied = False
+        self._style_refresh_in_progress = False
+        self._window_focus_guard_job = None
+        if platform.system() == 'Windows':
+            try:
+                # Mantém a janela sem barra nativa (chrome customizada).
+                self.root.overrideredirect(True)
+            except:
+                pass
+            self.root.bind('<Map>', self._on_root_map, add='+')
+            self.root.bind('<Unmap>', self._on_root_unmap, add='+')
+            self.root.bind('<FocusOut>', self._on_root_focus_out, add='+')
+
         self._set_icon()
+        if platform.system() == 'Windows':
+            self.root.after_idle(self._apply_windows_window_style)
         self._hw = {}
         self._ai_analyzer = AIAnalyzer()
         self._ai_profile = {}
@@ -1749,8 +1974,8 @@ class ApexOptimizerApp:
         self._perf_counter_paths = [
             r"\Processor Information(_Total)\% Processor Performance",
             r"\Processor Information(0,_Total)\% Processor Performance",
-            r"\InformaÃ§Ãµes do Processador(_Total)\% de Desempenho do Processador",
-            r"\InformaÃ§Ãµes do Processador(0,_Total)\% de Desempenho do Processador",
+            r"\Informações do Processador(_Total)\% de Desempenho do Processador",
+            r"\Informações do Processador(0,_Total)\% de Desempenho do Processador",
         ]
 
         self._sensor_backend_proc = None
@@ -1759,20 +1984,174 @@ class ApexOptimizerApp:
         self._ensure_sensor_backend_running()
 
         self._build_ui()
-        self._start_scan()
+        # Espera o primeiro paint da janela para evitar tela branca ao iniciar em PCs lentos.
+        self.root.after(160, self._start_scan)
+
+    def _find_logo_image_path(self):
+        # Ordem de busca: arquivo ao lado do app, raiz do projeto e pasta assets.
+        app_base = os.path.dirname(os.path.abspath(sys.argv[0]))
+        local_base = os.path.dirname(os.path.abspath(__file__))
+        bundle_base = getattr(sys, '_MEIPASS', None)
+
+        candidates = [
+            'apex_optimize_logo_transparent.png',
+            'assets/apex_optimize_logo_transparent.png',
+            'apex_optimize_logo.png',
+            'assets/apex_optimize_logo.png',
+            'appex_logo.png',
+            'assets/appex_logo.png',
+            'assets/logo.png',
+            'logo.png',
+            'apex_optimize_logo.gif',
+            'assets/apex_optimize_logo.gif',
+            'appex_logo.gif',
+            'assets/appex_logo.gif',
+        ]
+
+        roots = [app_base, local_base]
+        if bundle_base:
+            roots.append(bundle_base)
+
+        for root_path in roots:
+            for rel in candidates:
+                p = os.path.join(root_path, rel)
+                if os.path.isfile(p):
+                    return p
+        return None
+
+    def _find_window_controls_image_path(self):
+        app_base = os.path.dirname(os.path.abspath(sys.argv[0]))
+        local_base = os.path.dirname(os.path.abspath(__file__))
+        bundle_base = getattr(sys, '_MEIPASS', None)
+
+        candidates = [
+            'assets/icones.png',
+            'assets/icons.png',
+            'icones.png',
+            'icons.png',
+        ]
+
+        roots = [app_base, local_base]
+        if bundle_base:
+            roots.append(bundle_base)
+
+        for root_path in roots:
+            for rel in candidates:
+                p = os.path.join(root_path, rel)
+                if os.path.isfile(p):
+                    return p
+        return None
+
+    def _load_window_control_icons(self):
+        self._window_ctrl_icons = {}
+        if not PIL_OK:
+            return
+
+        path = self._find_window_controls_image_path()
+        if not path:
+            return
+
+        try:
+            strip = Image.open(path).convert('RGBA')
+            sw, sh = strip.size
+            seg_w = sw // 3
+            if seg_w <= 0 or sh <= 0:
+                return
+
+            parts = {
+                'min': strip.crop((0, 0, seg_w, sh)),
+                'max': strip.crop((seg_w, 0, seg_w * 2, sh)),
+                'close': strip.crop((seg_w * 2, 0, sw, sh)),
+            }
+
+            def _to_button_icon(img):
+                # Remove só o preto do fundo para preservar o brilho vermelho original.
+                pix = list(img.getdata())
+                cleaned = []
+                for r, g, b, a in pix:
+                    if a <= 0:
+                        cleaned.append((r, g, b, 0))
+                    else:
+                        lum = max(r, g, b)
+                        if r < 12 and g < 12 and b < 12:
+                            cleaned.append((r, g, b, 0))
+                        elif lum < 28:
+                            fade = lum / 28.0
+                            cleaned.append((r, g, b, int(a * fade)))
+                        else:
+                            cleaned.append((r, g, b, a))
+                img.putdata(cleaned)
+
+                bbox = img.getbbox()
+                if bbox:
+                    img = img.crop(bbox)
+                iw, ih = img.size
+                if iw <= 0 or ih <= 0:
+                    return None
+
+                scale = min(29.0 / float(iw), 29.0 / float(ih))
+                nw = max(1, int(round(iw * scale)))
+                nh = max(1, int(round(ih * scale)))
+                resized = img.resize((nw, nh), Image.Resampling.LANCZOS)
+                canvas = Image.new('RGBA', (31, 31), (0, 0, 0, 0))
+                ox = (31 - nw) // 2
+                oy = (31 - nh) // 2
+                canvas.paste(resized, (ox, oy), resized)
+                return ImageTk.PhotoImage(canvas)
+
+            for key, part in parts.items():
+                icon_img = _to_button_icon(part)
+                if icon_img is not None:
+                    self._window_ctrl_icons[key] = icon_img
+        except:
+            self._window_ctrl_icons = {}
+
+    def _set_max_button_visual(self):
+        if self._btn_win_max is None:
+            return
+
+        max_icon = self._window_ctrl_icons.get('max')
+        if max_icon is not None:
+            self._btn_win_max.configure(text='', image=max_icon, compound='center')
+        else:
+            self._btn_win_max.configure(text='❐' if self._window_is_maximized else '□', image='')
 
     def _set_icon(self):
         try:
+            logo_path = self._find_logo_image_path()
+            if logo_path:
+                if PIL_OK:
+                    pil_img = Image.open(logo_path).convert('RGBA')
+
+                    icon_32 = pil_img.resize((32, 32), Image.Resampling.LANCZOS)
+                    header_96 = pil_img.resize((96, 96), Image.Resampling.LANCZOS)
+
+                    self._app_icon_img = ImageTk.PhotoImage(icon_32)
+                    self._header_logo_img = ImageTk.PhotoImage(header_96)
+                    self.root.iconphoto(True, self._app_icon_img)
+                else:
+                    logo_img = tk.PhotoImage(file=logo_path)
+                    self._app_icon_img = logo_img
+                    self.root.iconphoto(True, self._app_icon_img)
+
+                    hdr_div = max(1, int(round(max(logo_img.width() / 96.0, logo_img.height() / 96.0))))
+                    self._header_logo_img = logo_img.subsample(hdr_div, hdr_div)
+
+                self._logo_source_path = logo_path
+                return
+
             icon_data = """
 R0lGODlhIAAgAMIAAP8AAP8zM////wAAAAAAAAAAAAAAAAAAAyH5BAEAAAAALAAAAAAI
 AAAAQwAABgDAIBAIBgNAgEAgIBAIBgMAgEAgIBAIBgMAgEAgIBAIBgMAgAAAAAAAAA==
 """
+            self._app_icon_img = tk.PhotoImage(data=icon_data.strip())
+            self.root.iconphoto(True, self._app_icon_img)
         except:
             pass
 
     def _build_ui(self):
-        # Barra superior de cabeçalho
-        self._build_header()
+        # Barra superior da janela (arrastar/min/max/fechar)
+        self._build_window_chrome()
         # Barra de abas
         self._build_tabs()
         # Área de conteúdo
@@ -1790,70 +2169,673 @@ AAAAQwAABgDAIBAIBgNAgEAgIBAIBgMAgEAgIBAIBgMAgEAgIBAIBgMAgAAAAAAAAA==
         # Mostrar primeira página
         self._show_page('dashboard')
 
-    def _build_header(self):
-        hdr = tk.Frame(self.root, bg=BG, height=70)
-        hdr.pack(fill='x', side='top')
-        hdr.pack_propagate(False)
+    def _build_window_chrome(self):
+        chrome_bg = BG
+        chrome_line = RED
+        self._load_window_control_icons()
 
-        # Logo à esquerda
-        logo_frame = tk.Frame(hdr, bg=BG)
-        logo_frame.pack(side='left', padx=20)
+        chrome = tk.Frame(self.root, bg=chrome_bg, height=102)
+        chrome.pack(fill='x', side='top')
+        chrome.pack_propagate(False)
+        self._window_chrome = chrome
 
-        tk.Label(logo_frame, text="â¬¡ APEX", font=("Consolas", 20, "bold"),
-                 fg=RED, bg=BG).pack(side='left')
-        tk.Label(logo_frame, text=" OPTIMIZER", font=("Consolas", 20, "bold"),
-                 fg=WHITE, bg=BG).pack(side='left')
-        tk.Label(logo_frame, text=f"  {APP_VERSION}", font=("Consolas", 10),
-                 fg=RED_DIM, bg=BG).pack(side='left', pady=(8, 0))
+        left = tk.Frame(chrome, bg=chrome_bg)
+        left.pack(side='left', fill='x', expand=True)
+        left.configure(cursor='fleur')
 
-        # Informações à direita
-        right = tk.Frame(hdr, bg=BG)
-        right.pack(side='right', padx=20)
+        # Marca integrada na mesma barra superior (sem header separado).
+        brand = tk.Frame(left, bg=chrome_bg, cursor='fleur')
+        brand.pack(side='left', padx=20, pady=(2, 0), anchor='n')
+
+        brand_widgets = [brand]
+        if self._header_logo_img is not None:
+            logo_lbl = tk.Label(brand, image=self._header_logo_img, bg=chrome_bg, bd=0, cursor='fleur')
+            logo_lbl.pack(side='left', padx=(0, 12))
+            brand_widgets.append(logo_lbl)
+
+        name_a = tk.Label(
+            brand,
+            text="APPEX",
+            font=("Segoe UI Semibold", 24),
+            fg=RED,
+            bg=chrome_bg,
+            cursor='fleur'
+        )
+        name_a.pack(side='left', pady=(6, 0))
+        brand_widgets.append(name_a)
+
+        name_b = tk.Label(
+            brand,
+            text=" OPTIMIZER",
+            font=("Segoe UI Semibold", 24),
+            fg=WHITE,
+            bg=chrome_bg,
+            cursor='fleur'
+        )
+        name_b.pack(side='left', pady=(6, 0))
+        brand_widgets.append(name_b)
+
+        controls = tk.Frame(chrome, bg=chrome_bg)
+        controls.pack(side='right', anchor='ne', padx=0, pady=0)
+
+        info = tk.Frame(chrome, bg=chrome_bg)
+        info.pack(side='right', padx=(8, 20), pady=(8, 0), anchor='n')
 
         self._admin_label = tk.Label(
-            right,
-            text="â— ADMIN" if is_admin() else "â— SEM ADMIN",
+            info,
+            text="● ADMIN" if is_admin() else "● SEM ADMIN",
             font=FONT_SMALL,
             fg=GREEN if is_admin() else YELLOW,
-            bg=BG
+            bg=chrome_bg,
+            cursor='fleur'
         )
         self._admin_label.pack(side='right', padx=10)
 
-        self._os_label = tk.Label(right, text=f"Windows {platform.release()}",
-                                  font=FONT_SMALL, fg=WHITE2, bg=BG)
+        self._os_label = tk.Label(
+            info,
+            text=f"Windows {platform.release()}",
+            font=FONT_SMALL,
+            fg=WHITE2,
+            bg=chrome_bg,
+            cursor='fleur'
+        )
         self._os_label.pack(side='right', padx=10)
 
-        # Linha de destaque vermelha
-        line = tk.Frame(self.root, bg=RED, height=2)
-        line.pack(fill='x')
+        min_wrap = tk.Frame(controls, bg=chrome_bg, width=66, height=44)
+        min_wrap.pack(side='left')
+        min_wrap.pack_propagate(False)
+        min_glow = tk.Frame(min_wrap, bg=chrome_bg, height=2)
+        min_glow.pack(side='bottom', fill='x')
+
+        min_icon = self._window_ctrl_icons.get('min')
+        self._btn_win_min = tk.Button(
+            min_wrap,
+            text='' if min_icon is not None else '—',
+            image=min_icon if min_icon is not None else '',
+            compound='center',
+            font=("Segoe UI Semibold", 11),
+            bg=chrome_bg,
+            fg="#bfc9dc",
+            activebackground="#1f2737",
+            activeforeground=WHITE,
+            relief='flat',
+            bd=0,
+            highlightthickness=0,
+            padx=0,
+            pady=0,
+            cursor='hand2',
+            command=self._minimize_window
+        )
+        self._btn_win_min.pack(fill='both', expand=True)
+
+        max_wrap = tk.Frame(controls, bg=chrome_bg, width=66, height=44)
+        max_wrap.pack(side='left')
+        max_wrap.pack_propagate(False)
+        max_glow = tk.Frame(max_wrap, bg=chrome_bg, height=2)
+        max_glow.pack(side='bottom', fill='x')
+
+        max_icon = self._window_ctrl_icons.get('max')
+        self._btn_win_max = tk.Button(
+            max_wrap,
+            text='' if max_icon is not None else '□',
+            image=max_icon if max_icon is not None else '',
+            compound='center',
+            font=("Segoe UI Semibold", 10),
+            bg=chrome_bg,
+            fg="#bfc9dc",
+            activebackground="#1f2737",
+            activeforeground=WHITE,
+            relief='flat',
+            bd=0,
+            highlightthickness=0,
+            padx=0,
+            pady=0,
+            cursor='hand2',
+            command=self._toggle_maximize_window
+        )
+        self._btn_win_max.pack(fill='both', expand=True)
+
+        close_wrap = tk.Frame(controls, bg=chrome_bg, width=71, height=44)
+        close_wrap.pack(side='left')
+        close_wrap.pack_propagate(False)
+        close_glow = tk.Frame(close_wrap, bg=chrome_bg, height=2)
+        close_glow.pack(side='bottom', fill='x')
+
+        close_icon = self._window_ctrl_icons.get('close')
+        self._btn_win_close = tk.Button(
+            close_wrap,
+            text='' if close_icon is not None else '✕',
+            image=close_icon if close_icon is not None else '',
+            compound='center',
+            font=("Segoe UI Semibold", 10),
+            bg=chrome_bg,
+            fg="#ff9aa6",
+            activebackground="#b5152c",
+            activeforeground=WHITE,
+            relief='flat',
+            bd=0,
+            highlightthickness=0,
+            padx=0,
+            pady=0,
+            cursor='hand2',
+            command=self.root.destroy
+        )
+        self._btn_win_close.pack(fill='both', expand=True)
+
+        self._bind_window_button_fx(self._btn_win_min, min_wrap, min_glow, chrome_bg, "#171f2d", "#bfc9dc", WHITE, "#ff4f66")
+        self._bind_window_button_fx(self._btn_win_max, max_wrap, max_glow, chrome_bg, "#171f2d", "#bfc9dc", WHITE, "#ff4f66")
+        self._bind_window_button_fx(self._btn_win_close, close_wrap, close_glow, chrome_bg, "#2a1016", "#ff9aa6", WHITE, "#ff4f66", is_close=True)
+        self._set_max_button_visual()
+
+        # Arraste da janela pela barra superior.
+        drag_targets = [chrome, left, info] + brand_widgets
+        chrome.configure(cursor='fleur')
+        for w in drag_targets:
+            w.bind('<ButtonPress-1>', self._start_window_drag)
+            w.bind('<B1-Motion>', self._do_window_drag)
+            w.bind('<ButtonRelease-1>', self._end_window_drag)
+            w.bind('<Double-Button-1>', lambda _e: self._toggle_maximize_window())
+
+        self._window_chrome_line = tk.Frame(self.root, bg=chrome_line, height=1)
+        self._window_chrome_line.pack(fill='x')
+
+    def _start_window_drag(self, event):
+        if self._window_is_maximized:
+            # Restaurar primeiro para permitir arraste imediato como no comportamento nativo.
+            self._toggle_maximize_window()
+        else:
+            self._window_restore_geometry = self.root.geometry()
+        self._hide_snap_preview()
+        self._window_drag_anchor = (event.x_root, event.y_root)
+        self._window_start_xy = (self.root.winfo_x(), self.root.winfo_y())
+        self._last_drag_xy = (event.x_root, event.y_root)
+        self._last_drag_ts = time.time()
+        self._snap_preview_speed = 0.35
+
+    def _do_window_drag(self, event):
+        if self._window_is_maximized:
+            return
+        if not self._window_drag_anchor or not self._window_start_xy:
+            return
+
+        dx = event.x_root - self._window_drag_anchor[0]
+        dy = event.y_root - self._window_drag_anchor[1]
+        nx = self._window_start_xy[0] + dx
+        ny = self._window_start_xy[1] + dy
+        self.root.geometry(f"+{nx}+{ny}")
+
+        # Estima velocidade de arraste para animacao adaptativa do snap preview.
+        now_ts = time.time()
+        if self._last_drag_xy is not None and self._last_drag_ts > 0.0:
+            dt = max(0.001, now_ts - self._last_drag_ts)
+            md = abs(event.x_root - self._last_drag_xy[0]) + abs(event.y_root - self._last_drag_xy[1])
+            px_s = md / dt
+            v_norm = max(0.0, min(1.0, px_s / 2600.0))
+            self._snap_preview_speed = (self._snap_preview_speed * 0.72) + (v_norm * 0.28)
+        self._last_drag_xy = (event.x_root, event.y_root)
+        self._last_drag_ts = now_ts
+
+        self._update_snap_preview(event)
+
+    def _end_window_drag(self, event):
+        if self._window_drag_anchor:
+            mode = self._snap_preview_mode
+            self._hide_snap_preview()
+
+            if mode == 'top':
+                self._toggle_maximize_window()
+                self._trigger_snap_feedback(mode)
+            elif mode in ('left', 'right'):
+                self._apply_window_snap(mode)
+                self._trigger_snap_feedback(mode)
+        self._window_drag_anchor = None
+        self._window_start_xy = None
+        self._last_drag_xy = None
+        self._last_drag_ts = 0.0
+
+    def _trigger_snap_feedback(self, mode):
+        self._play_snap_sound(mode)
+        self._flash_chrome_feedback(mode)
+
+    def _play_snap_sound(self, mode):
+        if (not self._ui_sound_enabled) or platform.system() != 'Windows' or winsound is None:
+            return
+
+        try:
+            # Topo usa um alias ligeiramente mais "confirmação"; lados, um toque suave.
+            alias_name = "SystemAsterisk" if mode == 'top' else "SystemQuestion"
+            flags = winsound.SND_ALIAS | winsound.SND_ASYNC | winsound.SND_NODEFAULT
+            winsound.PlaySound(alias_name, flags)
+        except:
+            pass
+
+    def _flash_chrome_feedback(self, mode):
+        if self._window_chrome_line is None:
+            return
+
+        if self._window_feedback_job is not None:
+            try:
+                self.root.after_cancel(self._window_feedback_job)
+            except:
+                pass
+            self._window_feedback_job = None
+
+        base = "#1b2231"
+        accent = "#ff5a6e" if mode == 'top' else "#ff6a1f"
+        self._window_feedback_phase = 0
+
+        def _tick():
+            pulse = self._window_feedback_phase
+            if pulse >= 6:
+                try:
+                    self._window_chrome_line.configure(bg=base)
+                except:
+                    pass
+                self._window_feedback_job = None
+                return
+
+            col = accent if (pulse % 2 == 0) else base
+            try:
+                self._window_chrome_line.configure(bg=col)
+            except:
+                self._window_feedback_job = None
+                return
+
+            self._window_feedback_phase += 1
+            self._window_feedback_job = self.root.after(55, _tick)
+
+        _tick()
+
+    def _update_snap_preview(self, event):
+        if not self._window_drag_anchor:
+            self._hide_snap_preview()
+            return
+
+        wx, wy, ww, _ = self._get_workarea_rect()
+        edge = 12
+        mode = None
+        if event.y_root <= (wy + edge):
+            mode = 'top'
+        elif event.x_root <= (wx + edge):
+            mode = 'left'
+        elif event.x_root >= (wx + ww - edge):
+            mode = 'right'
+
+        if mode == self._snap_preview_mode:
+            return
+        if mode is None:
+            self._hide_snap_preview()
+            return
+        self._show_snap_preview(mode)
+
+    def _show_snap_preview(self, mode):
+        if mode not in ('top', 'left', 'right'):
+            self._hide_snap_preview()
+            return
+
+        if self._snap_preview_win is None:
+            try:
+                win = tk.Toplevel(self.root)
+                win.overrideredirect(True)
+                win.attributes('-topmost', True)
+                try:
+                    win.attributes('-alpha', 0.0)
+                except:
+                    pass
+
+                outer = tk.Frame(win, bg="#2ed2ff", bd=0, highlightthickness=0)
+                outer.pack(fill='both', expand=True)
+                tk.Frame(outer, bg="#10243a", bd=0, highlightthickness=0).pack(fill='both', expand=True, padx=2, pady=2)
+                self._snap_preview_win = win
+            except:
+                self._snap_preview_win = None
+                self._snap_preview_mode = None
+                return
+
+        wx, wy, ww, wh = self._get_workarea_rect()
+        if mode == 'top':
+            x, y, w, h = wx, wy, ww, wh
+        elif mode == 'left':
+            x, y, w, h = wx, wy, max(480, ww // 2), wh
+        else:
+            w = max(480, ww // 2)
+            x, y, h = max(wx, (wx + ww) - w), wy, wh
+
+        try:
+            self._snap_preview_win.geometry(f"{w}x{h}+{x}+{y}")
+            self._snap_preview_win.deiconify()
+            self._snap_preview_win.lift()
+            self._snap_preview_mode = mode
+            self._animate_snap_preview_to(self._snap_preview_target_alpha)
+        except:
+            self._hide_snap_preview()
+
+    def _hide_snap_preview(self):
+        self._snap_preview_mode = None
+        if self._snap_preview_win is not None:
+            self._animate_snap_preview_to(0.0, withdrawing=True)
+
+    def _cancel_snap_preview_animation(self):
+        if self._snap_preview_anim_job is not None:
+            try:
+                self.root.after_cancel(self._snap_preview_anim_job)
+            except:
+                pass
+            self._snap_preview_anim_job = None
+
+    def _animate_snap_preview_to(self, target_alpha, withdrawing=False):
+        if self._snap_preview_win is None:
+            return
+
+        self._cancel_snap_preview_animation()
+
+        target_alpha = max(0.0, min(float(target_alpha), self._snap_preview_target_alpha))
+
+        speed = max(0.0, min(float(self._snap_preview_speed), 1.0))
+        step = 0.035 + (0.09 * speed)
+        if withdrawing:
+            step += 0.015
+        frame_ms = int(max(8, min(20, 18 - (10 * speed))))
+
+        def _tick():
+            if self._snap_preview_win is None:
+                self._snap_preview_anim_job = None
+                return
+
+            cur = float(self._snap_preview_alpha)
+            delta = target_alpha - cur
+            if abs(delta) <= 0.02:
+                cur = target_alpha
+            else:
+                cur += step if delta > 0 else -step
+
+            cur = max(0.0, min(cur, self._snap_preview_target_alpha))
+            self._snap_preview_alpha = cur
+
+            try:
+                self._snap_preview_win.attributes('-alpha', cur)
+            except:
+                # Se alpha nao for suportado, manter comportamento sem animacao.
+                if withdrawing:
+                    try:
+                        self._snap_preview_win.withdraw()
+                    except:
+                        pass
+                self._snap_preview_anim_job = None
+                return
+
+            if cur == target_alpha:
+                if withdrawing:
+                    try:
+                        self._snap_preview_win.withdraw()
+                    except:
+                        pass
+                self._snap_preview_anim_job = None
+                return
+
+            self._snap_preview_anim_job = self.root.after(frame_ms, _tick)
+
+        _tick()
+
+    def _get_workarea_rect(self):
+        # Retorna (x, y, largura, altura) da área útil (sem taskbar) quando possível.
+        try:
+            if platform.system() == 'Windows':
+                class RECT(ctypes.Structure):
+                    _fields_ = [('left', ctypes.c_long), ('top', ctypes.c_long), ('right', ctypes.c_long), ('bottom', ctypes.c_long)]
+
+                SPI_GETWORKAREA = 0x0030
+                rect = RECT()
+                ok = ctypes.windll.user32.SystemParametersInfoW(SPI_GETWORKAREA, 0, ctypes.byref(rect), 0)
+                if ok:
+                    x = int(rect.left)
+                    y = int(rect.top)
+                    w = max(1, int(rect.right - rect.left))
+                    h = max(1, int(rect.bottom - rect.top))
+                    return x, y, w, h
+        except:
+            pass
+
+        return 0, 0, max(1, self.root.winfo_screenwidth()), max(1, self.root.winfo_screenheight())
+
+    def _get_workarea_size(self):
+        _, _, w, h = self._get_workarea_rect()
+        return w, h
+
+    def _apply_window_snap(self, side):
+        if side not in ('left', 'right'):
+            return
+
+        try:
+            self.root.state('normal')
+        except:
+            pass
+
+        wx, wy, ww, wh = self._get_workarea_rect()
+        half_w = max(480, ww // 2)
+        x = wx if side == 'left' else max(wx, (wx + ww) - half_w)
+        y = wy
+        self.root.geometry(f"{half_w}x{wh}+{x}+{y}")
+        self._window_is_maximized = False
+        self._window_snap_state = side
+        self._set_max_button_visual()
+
+    def _toggle_maximize_window(self):
+        try:
+            if not self._window_is_maximized:
+                self._window_restore_geometry = self.root.geometry()
+                try:
+                    self.root.state('normal')
+                except:
+                    pass
+                wx, wy, ww, wh = self._get_workarea_rect()
+                self.root.geometry(f"{ww}x{wh}+{wx}+{wy}")
+                self._window_is_maximized = True
+                self._window_snap_state = 'top'
+                self._set_max_button_visual()
+            else:
+                try:
+                    self.root.state('normal')
+                except:
+                    pass
+                if self._window_restore_geometry:
+                    self.root.geometry(self._window_restore_geometry)
+                self._window_is_maximized = False
+                self._window_snap_state = None
+                self._set_max_button_visual()
+        except:
+            pass
+
+    def _minimize_window(self):
+        try:
+            self._hide_snap_preview()
+            self._app_minimized = True
+            self._appwindow_style_applied = False
+            if platform.system() == 'Windows':
+                self._restore_chrome_after_minimize = True
+                self.root.overrideredirect(False)
+            self.root.iconify()
+        except:
+            pass
+
+    def _on_root_map(self, _event=None):
+        self._app_minimized = False
+        if platform.system() == 'Windows':
+            if self._restore_chrome_after_minimize:
+                self.root.after(30, self._restore_window_chrome)
+            elif not self._appwindow_style_applied:
+                self.root.after(30, lambda: self._apply_windows_window_style(force=True))
+
+    def _on_root_unmap(self, _event=None):
+        try:
+            self._app_minimized = (str(self.root.state()) == 'iconic')
+        except:
+            pass
+
+    def _on_root_focus_out(self, _event=None):
+        # Em algumas combinações de overrideredirect + toplevel, o root pode ser ocultado indevidamente ao perder foco.
+        if self._app_minimized:
+            return
+
+        if self._window_focus_guard_job is not None:
+            try:
+                self.root.after_cancel(self._window_focus_guard_job)
+            except:
+                pass
+            self._window_focus_guard_job = None
+
+        def _guard():
+            try:
+                if str(self.root.state()) == 'withdrawn':
+                    self.root.deiconify()
+                    self.root.lift()
+            except:
+                pass
+            self._window_focus_guard_job = None
+
+        self._window_focus_guard_job = self.root.after(80, _guard)
+
+    def _restore_window_chrome(self):
+        try:
+            self.root.overrideredirect(True)
+        except:
+            pass
+        self._apply_windows_window_style(force=True)
+        self._restore_chrome_after_minimize = False
+
+    def _apply_windows_window_style(self, force=False):
+        if platform.system() != 'Windows':
+            return
+        if self._appwindow_style_applied and not force:
+            return
+        if self._style_refresh_in_progress:
+            return
+
+        try:
+            self.root.update_idletasks()
+            user32 = ctypes.windll.user32
+            hwnd = user32.GetParent(self.root.winfo_id()) or self.root.winfo_id()
+            user32 = ctypes.windll.user32
+
+            GWL_EXSTYLE = -20
+            GWLP_HWNDPARENT = -8
+            WS_EX_APPWINDOW = 0x00040000
+            WS_EX_TOOLWINDOW = 0x00000080
+            SWP_NOSIZE = 0x0001
+            SWP_NOMOVE = 0x0002
+            SWP_NOZORDER = 0x0004
+            SWP_FRAMECHANGED = 0x0020
+
+            exstyle = user32.GetWindowLongW(hwnd, GWL_EXSTYLE)
+            exstyle &= ~WS_EX_TOOLWINDOW
+            exstyle |= WS_EX_APPWINDOW
+
+            user32.SetWindowLongW(hwnd, GWL_EXSTYLE, exstyle)
+
+            # Janela sem owner aparece no Alt+Tab quando combinada com WS_EX_APPWINDOW.
+            set_long_ptr = getattr(user32, 'SetWindowLongPtrW', None)
+            if set_long_ptr is not None:
+                set_long_ptr(hwnd, GWLP_HWNDPARENT, 0)
+            else:
+                user32.SetWindowLongW(hwnd, GWLP_HWNDPARENT, 0)
+
+            user32.SetWindowPos(hwnd, None, 0, 0, 0, 0, SWP_NOSIZE | SWP_NOMOVE | SWP_NOZORDER | SWP_FRAMECHANGED)
+            self._appwindow_style_applied = True
+
+            # Força o Windows a atualizar taskbar/Alt+Tab para a janela sem borda.
+            if force and not self._app_minimized:
+                self._style_refresh_in_progress = True
+                self.root.withdraw()
+
+                def _restore_from_refresh():
+                    try:
+                        self.root.deiconify()
+                    finally:
+                        self._style_refresh_in_progress = False
+
+                self.root.after(25, _restore_from_refresh)
+        except:
+            self._style_refresh_in_progress = False
+            pass
+
+    def _bind_window_button_fx(self, btn, wrap, glow, normal_bg, hover_bg, normal_fg, hover_fg, glow_hover, is_close=False):
+        def on_enter(_e):
+            if is_close and self._btn_close_hover_job is not None:
+                try:
+                    self.root.after_cancel(self._btn_close_hover_job)
+                except:
+                    pass
+                self._btn_close_hover_job = None
+            wrap.configure(bg=hover_bg)
+            btn.configure(bg=hover_bg, fg=hover_fg)
+            glow.configure(bg=glow_hover)
+
+        def on_leave(_e):
+            if is_close and self._btn_close_hover_job is not None:
+                try:
+                    self.root.after_cancel(self._btn_close_hover_job)
+                except:
+                    pass
+                self._btn_close_hover_job = None
+            wrap.configure(bg=normal_bg)
+            btn.configure(bg=normal_bg, fg=normal_fg)
+            glow.configure(bg=normal_bg)
+
+        btn.bind('<Enter>', on_enter)
+        btn.bind('<Leave>', on_leave)
+
+    def _start_close_button_hover(self, wrap, glow):
+        # Mantido por compatibilidade; comportamento agora e estatico (sem piscar).
+        if self._btn_close_hover_job is not None:
+            try:
+                self.root.after_cancel(self._btn_close_hover_job)
+            except:
+                pass
+            self._btn_close_hover_job = None
+        wrap.configure(bg="#2a1016")
+        self._btn_win_close.configure(bg="#2a1016", fg=WHITE)
+        glow.configure(bg="#ff4f66")
+
+    def _stop_close_button_hover(self, wrap, glow):
+        if self._btn_close_hover_job is not None:
+            try:
+                self.root.after_cancel(self._btn_close_hover_job)
+            except:
+                pass
+            self._btn_close_hover_job = None
+
+        base = BG
+        wrap.configure(bg=base)
+        self._btn_win_close.configure(bg=base, fg="#ff9aa6")
+        glow.configure(bg=base)
 
     def _build_tabs(self):
-        tab_bar = tk.Frame(self.root, bg=BG3, height=44)
+        tab_bar = tk.Frame(self.root, bg=BG2, height=44)
         tab_bar.pack(fill='x')
         tab_bar.pack_propagate(False)
 
         self._tab_buttons = {}
         tabs = [
-            ('dashboard', 'âŒ‚  INÃCIO'),
-            ('analyze',   'âš™  HARDWARE'),
-            ('optimize',  'âš¡  OTIMIZAR'),
-            ('log',       'ðŸ“‹  LOG'),
-            ('settings',  'âš™  OPÃ‡Ã•ES'),
+            ('dashboard', 'INÍCIO'),
+            ('analyze',   'HARDWARE'),
+            ('optimize',  'APLICAR'),
+            ('log',       'LOG'),
+            ('settings',  'OPÇÕES'),
         ]
         for key, label in tabs:
             btn = tk.Button(
                 tab_bar,
                 text=label,
-                font=("Consolas", 10, "bold"),
-                bg=BG3, fg=WHITE2,
-                activebackground=RED, activeforeground=WHITE,
+                font=("Segoe UI Semibold", 10),
+                bg=BG2, fg=WHITE2,
+                activebackground="#2a0f15", activeforeground=WHITE,
                 relief='flat', bd=0, padx=18, pady=10,
                 cursor='hand2',
                 command=lambda k=key: self._show_page(k)
             )
             btn.pack(side='left')
             self._tab_buttons[key] = btn
-            self._add_button_hover(btn, BG3, "#23232b", WHITE2, WHITE)
+            self._add_button_hover(btn, BG2, "#241017", WHITE2, WHITE)
 
         # Separador
         tk.Frame(self.root, bg=GRAY, height=1).pack(fill='x')
@@ -1867,7 +2849,7 @@ AAAAQwAABgDAIBAIBgNAgEAgIBAIBgMAgEAgIBAIBgMAgEAgIBAIBgMAgAAAAAAAAA==
             if k == key:
                 btn.configure(bg=RED, fg=WHITE)
             else:
-                btn.configure(bg=BG3, fg=WHITE2)
+                btn.configure(bg=BG2, fg=WHITE2)
 
         self._current_page = key
         self._start_page_stagger_reveal(key)
@@ -1913,7 +2895,7 @@ AAAAQwAABgDAIBAIBgNAgEAgIBAIBgMAgEAgIBAIBgMAgEAgIBAIBgMAgAAAAAAAAA==
             if not card or not card.winfo_exists():
                 return
             base = str(card.cget('bg') or BG3)
-            card.configure(highlightthickness=1, highlightbackground=self._blend_hex(base, '#20d7ff', 0.85))
+            card.configure(highlightthickness=1, highlightbackground=self._blend_hex(base, '#ff6a1f', 0.85))
 
             for step in range(1, 8):
                 def _fade(s=step, w=card, b=base):
@@ -1921,7 +2903,7 @@ AAAAQwAABgDAIBAIBgNAgEAgIBAIBgMAgEAgIBAIBgMAgEAgIBAIBgMAgAAAAAAAAA==
                         if not w.winfo_exists():
                             return
                         t = max(0.0, 1.0 - (s / 7.0))
-                        col = self._blend_hex(b, '#20d7ff', 0.65 * t)
+                        col = self._blend_hex(b, '#ff6a1f', 0.65 * t)
                         w.configure(highlightbackground=col)
                         if s >= 7:
                             w.configure(highlightthickness=0)
@@ -2007,7 +2989,7 @@ AAAAQwAABgDAIBAIBgNAgEAgIBAIBgMAgEAgIBAIBgMAgEAgIBAIBgMAgAAAAAAAAA==
 
         self._opt_status_refresh_running = True
         if self._opt_status_label:
-            self._opt_status_label.configure(text="Verificando status das otimizaÃ§Ãµes...", fg=YELLOW)
+            self._opt_status_label.configure(text="Verificando status das otimizações...", fg=YELLOW)
 
         threading.Thread(target=self._refresh_opt_modules_status_worker, daemon=True).start()
 
@@ -2078,7 +3060,7 @@ $fsaOk = ($fsa -match "\b1\b") -or ($fsa -match "Disabled") -or ($fsa -match "de
 $perf_storage = $fsaOk -and ($largeCache -eq 0)
 
 $activeScheme = (powercfg /GETACTIVESCHEME 2>$null | Out-String)
-$isPerfPlan = $activeScheme -match "Ultimate Performance|Desempenho MÃ¡ximo|High performance|Alto desempenho"
+$isPerfPlan = $activeScheme -match "Ultimate Performance|Desempenho Máximo|High performance|Alto desempenho"
 $qMin = (powercfg /query scheme_current sub_processor PROCTHROTTLEMIN 2>$null | Out-String)
 $qMax = (powercfg /query scheme_current sub_processor PROCTHROTTLEMAX 2>$null | Out-String)
 $minOk = $false
@@ -2196,7 +3178,7 @@ if ($state_disable_defender_notifs -ne -1) { $disable_defender_notifs = ($state_
                 if var is not None:
                     var.set(True)
                 cb.configure(
-                    text=f"âœ“ {base}  â€¢ PERSISTENTE ATIVO",
+                    text=f"✓ {base}  • PERSISTENTE ATIVO",
                     state='disabled',
                     fg=fg_default,
                     disabledforeground="#7dffb3",
@@ -2211,11 +3193,11 @@ if ($state_disable_defender_notifs -ne -1) { $disable_defender_notifs = ($state_
         if self._opt_status_label:
             if total > 0:
                 self._opt_status_label.configure(
-                    text=f"PersistÃªncia detectada: {done_count}/{total} mÃ³dulos ativos.",
+                    text=f"Persistência detectada: {done_count}/{total} módulos ativos.",
                     fg=GREEN if done_count > 0 else YELLOW
                 )
             else:
-                self._opt_status_label.configure(text="Status indisponÃ­vel.", fg=YELLOW)
+                self._opt_status_label.configure(text="Status indisponível.", fg=YELLOW)
 
     def _on_opt_checkbox_toggle(self, key):
         self._refresh_opt_checkbox_visual(key)
@@ -2235,7 +3217,7 @@ if ($state_disable_defender_notifs -ne -1) { $disable_defender_notifs = ($state_
             sel_bg = self._blend_hex(bg_default, "#3b6fb8", 0.33)
             sel_hi = self._blend_hex("#2a3347", "#7cb4ff", 0.60)
             cb.configure(
-                text=f"âœ“ {base}  â€¢ SELECIONADO",
+                text=f"✓ {base}  • SELECIONADO",
                 fg=fg_default,
                 bg=sel_bg,
                 activebackground=sel_bg,
@@ -2243,7 +3225,7 @@ if ($state_disable_defender_notifs -ne -1) { $disable_defender_notifs = ($state_
             )
         else:
             cb.configure(
-                text=f"â—» {base}",
+                text=f"◻ {base}",
                 fg=fg_default,
                 bg=bg_default,
                 activebackground="#1a2338",
@@ -2309,7 +3291,7 @@ if ($state_disable_defender_notifs -ne -1) { $disable_defender_notifs = ($state_
                 if str(btn.cget('state')) != 'normal':
                     alive.append(item)
                     continue
-                c_hi = self._blend_hex('#2b2b2b', item.get('glow', '#ffffff'), 0.10 + w * 0.65)
+                c_hi = self._blend_hex('#2a0f15', item.get('glow', '#ffffff'), 0.20 + w * 0.60)
                 btn.configure(highlightbackground=c_hi)
                 alive.append(item)
             except:
@@ -2327,7 +3309,7 @@ if ($state_disable_defender_notifs -ne -1) { $disable_defender_notifs = ($state_
         wave = (math.sin(self._opt_hero_anim_phase / 8.0) + 1.0) / 2.0
 
         top_col = self._blend_hex('#8a1620', '#ff2d3f', 0.35 + (wave * 0.65))
-        sub_col = self._blend_hex('#10657a', '#20d7ff', 0.25 + (wave * 0.75))
+        sub_col = self._blend_hex('#7a2810', '#ff6a1f', 0.25 + (wave * 0.75))
 
         try:
             self._opt_hero_top_line.configure(bg=top_col)
@@ -2356,7 +3338,7 @@ if ($state_disable_defender_notifs -ne -1) { $disable_defender_notifs = ($state_
                 lbl = tk.Label(
                     tip,
                     text=text,
-                    font=("Consolas", 8),
+                    font=("Consolas", 10),
                     fg=WHITE,
                     bg="#111111",
                     justify='left',
@@ -2451,20 +3433,20 @@ if ($state_disable_defender_notifs -ne -1) { $disable_defender_notifs = ($state_
 
         return page, inner
 
-    # â”€â”€ Dashboard Page â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+    # ── Dashboard Page ──────────────────────────────────────────────────────
     def _build_page_dashboard(self):
         page, page_inner = self._create_scrollable_page('dashboard')
 
         card_bg = "#0f1118"
         card_bg_2 = "#131722"
-        accent_cyan = "#20d7ff"
+        accent_cyan = "#ff6a1f"
         accent_red = "#ff2d3f"
 
         # Conteúdo principal com duas colunas
         main = tk.Frame(page_inner, bg=BG2)
         main.pack(fill='both', expand=True, padx=20, pady=20)
 
-        # Coluna esquerda — boas-vindas + ações
+        # Left column — welcome + actions
         left = tk.Frame(main, bg=BG2)
         left.pack(side='left', fill='both', expand=True, padx=(0, 10))
 
@@ -2476,22 +3458,22 @@ if ($state_disable_defender_notifs -ne -1) { $disable_defender_notifs = ($state_
 
         inner = tk.Frame(wcard, bg=card_bg)
         inner.pack(fill='both', padx=20, pady=15)
-        tk.Label(inner, text="BEM-VINDO AO APEX OPTIMIZER",
-             font=("Consolas", 14, "bold"), fg=RED, bg=card_bg).pack(anchor='w')
+        tk.Label(inner, text="BEM-VINDO AO APPEX OPTIMIZER",
+                 font=("Segoe UI Semibold", 20), fg=RED, bg=card_bg).pack(anchor='w')
         tk.Label(inner,
-                 text="OtimizaÃ§Ã£o automÃ¡tica com IA local para mÃ¡ximo FPS em jogos competitivos.",
-             font=FONT_BODY, fg=WHITE2, bg=card_bg, wraplength=400, justify='left').pack(anchor='w', pady=(5, 0))
+                 text="Otimização automática com IA local para máximo FPS em jogos competitivos.",
+             font=("Segoe UI", 14), fg=WHITE2, bg=card_bg, wraplength=400, justify='left').pack(anchor='w', pady=(5, 0))
 
         # Aviso de administrador
         if not is_admin():
             warn = tk.Frame(left, bg="#2a1a00")
             warn.pack(fill='x', pady=(0, 12))
             tk.Frame(warn, bg=YELLOW, height=3).pack(fill='x')
-            tk.Label(warn, text="âš   Execute como ADMINISTRADOR para otimizaÃ§Ã£o completa!",
-                     font=("Consolas", 10, "bold"), fg=YELLOW, bg="#2a1a00",
+            tk.Label(warn, text="⚠  Execute como ADMINISTRADOR para otimização completa!",
+                     font=("Segoe UI Semibold", 12), fg=YELLOW, bg="#2a1a00",
                      pady=10, padx=15).pack(anchor='w')
-            btn_admin = tk.Button(warn, text="â†‘ REINICIAR COMO ADMIN",
-                                   font=("Consolas", 10, "bold"),
+            btn_admin = tk.Button(warn, text="↑ REINICIAR COMO ADMIN",
+                                   font=("Segoe UI Semibold", 12),
                                    bg=YELLOW, fg="#000", activebackground="#e6b800",
                                    relief='flat', bd=0, padx=15, pady=6,
                                    cursor='hand2',
@@ -2504,8 +3486,8 @@ if ($state_disable_defender_notifs -ne -1) { $disable_defender_notifs = ($state_
 
         self._btn_optimize = tk.Button(
             act,
-            text="âš¡  OTIMIZAR AGORA",
-            font=("Consolas", 14, "bold"),
+            text="⚡  APLICAR MARCADOS",
+            font=("Consolas", 15, "bold"),
             bg="#8f1021", fg=WHITE,
             activebackground="#b5152c", activeforeground=WHITE,
             relief='flat', bd=0, padx=30, pady=16,
@@ -2517,8 +3499,8 @@ if ($state_disable_defender_notifs -ne -1) { $disable_defender_notifs = ($state_
         self._register_pulse_button(self._btn_optimize, "#8f1021", "#d8465a")
 
         btn_analyze = tk.Button(
-            act, text="ðŸ”  ANALISAR HARDWARE",
-            font=("Consolas", 11, "bold"),
+            act, text="🔍  ANALISAR HARDWARE",
+            font=("Consolas", 12, "bold"),
             bg=card_bg_2, fg=WHITE,
             activebackground="#262630", activeforeground=WHITE,
             relief='flat', bd=0, padx=20, pady=10,
@@ -2534,55 +3516,55 @@ if ($state_disable_defender_notifs -ne -1) { $disable_defender_notifs = ($state_
         tk.Frame(hw_card, bg=accent_red, height=2).pack(fill='x')
         tk.Frame(hw_card, bg=accent_cyan, height=1).pack(fill='x')
         tk.Label(hw_card, text="HARDWARE DETECTADO",
-             font=("Consolas", 10, "bold"), fg=RED, bg=card_bg,
+               font=("Consolas", 11, "bold"), fg=RED, bg=card_bg,
                  padx=15, pady=8).pack(anchor='w')
 
         self._hw_summary_frame = tk.Frame(hw_card, bg=card_bg)
         self._hw_summary_frame.pack(fill='both', expand=True, padx=15, pady=(0, 15))
         self._hw_loading_title = tk.Label(
             self._hw_summary_frame,
-            text="âš¡ SINCRONIZANDO SENSORES",
-            font=("Consolas", 10, "bold"), fg=RED2, bg=card_bg
+            text="⚡ SINCRONIZANDO SENSORES",
+            font=("Consolas", 11, "bold"), fg=RED2, bg=card_bg
         )
         self._hw_loading_title.pack(anchor='w', pady=(5, 2))
 
         self._hw_loading_hint = tk.Label(
             self._hw_summary_frame,
             text="Preparando leitura de hardware em tempo real...",
-            font=FONT_SMALL, fg=WHITE2, bg=card_bg
+            font=("Segoe UI", 12), fg=WHITE2, bg=card_bg
         )
         self._hw_loading_hint.pack(anchor='w', pady=(0, 6))
 
         self._hw_loading_canvas = tk.Canvas(
             self._hw_summary_frame,
-            height=22,
-            bg="#14141a",
+                height=24,
+                bg="#08090d",
             bd=0,
-            highlightthickness=1,
-            highlightbackground="#2a2a34"
+                highlightthickness=1,
+                highlightbackground="#4a0d17"
         )
         self._hw_loading_canvas.pack(fill='x', pady=(0, 4))
 
         self._hw_loading_pct = tk.Label(
             self._hw_summary_frame,
             text="0%",
-            font=("Consolas", 10, "bold"),
+                font=("Consolas", 12, "bold"),
             fg=RED2,
             bg=card_bg
         )
         self._hw_loading_pct.pack(anchor='e')
 
-        # Coluna direita — estatísticas / dica de IA
+        # Right column — stats / AI tip
         right = tk.Frame(main, bg=BG2)
         right.pack(side='right', fill='both', expand=False, padx=(10, 0))
 
         # Cartões de estatísticas
         self._stat_cards = {}
         stats = [
-            ('fps_boost', 'âš¡ FPS ESPERADO', '+15-40%', GREEN),
-            ('input_lag',  'ðŸŽ¯ INPUT LAG',    '-Reduzido', RED),
-            ('ram_usage',  'ðŸ’¾ RAM USAGE',    'Otimizado', YELLOW),
-            ('boot_time',  'ðŸš€ BOOT TIME',    '-Melhorado', RED),
+            ('fps_boost', '⚡ FPS ESPERADO', '+15-40%', GREEN),
+            ('input_lag',  '🎯 LATÊNCIA DE INPUT',    '-Reduzido', RED),
+            ('ram_usage',  '💾 USO DE RAM',    'Otimizado', YELLOW),
+            ('boot_time',  '🚀 TEMPO DE INICIALIZAÇÃO',    '-Melhorado', RED),
         ]
         for key, title, val, color in stats:
             card = tk.Frame(right, bg=card_bg, relief='flat')
@@ -2594,13 +3576,13 @@ if ($state_disable_defender_notifs -ne -1) { $disable_defender_notifs = ($state_
 
             title_row = tk.Frame(inner, bg=BG3)
             title_row.pack(fill='x')
-            tk.Label(title_row, text=title, font=("Consolas", 8), fg=WHITE2, bg=card_bg).pack(side='left')
+            tk.Label(title_row, text=title, font=("Consolas", 11), fg=WHITE2, bg=card_bg).pack(side='left')
 
             if key == 'ram_usage':
                 ram_help = tk.Label(
                     title_row,
                     text='?',
-                    font=("Consolas", 8, "bold"),
+                    font=("Consolas", 11, "bold"),
                     fg=YELLOW,
                     bg=BG3,
                     cursor='question_arrow'
@@ -2608,17 +3590,17 @@ if ($state_disable_defender_notifs -ne -1) { $disable_defender_notifs = ($state_
                 ram_help.pack(side='left', padx=(6, 0))
                 self._attach_tooltip(
                     ram_help,
-                    "Libera memÃ³ria RAM sem fechar aplicativos.\n"
-                    "A aÃ§Ã£o tenta reduzir o working set dos processos\n"
-                    "e atualizar o cache de memÃ³ria para aliviar pressÃ£o.\n"
-                    "Ã‰ uma otimizaÃ§Ã£o segura e temporÃ¡ria do uso de RAM."
+                    "Libera memória RAM sem fechar aplicativos.\n"
+                    "A ação tenta reduzir o working set dos processos\n"
+                    "e atualizar o cache de memória para aliviar pressão.\n"
+                    "É uma otimização segura e temporária do uso de RAM."
                 )
 
             if key == 'boot_time':
                 boot_help = tk.Label(
                     title_row,
                     text='?',
-                    font=("Consolas", 8, "bold"),
+                    font=("Consolas", 11, "bold"),
                     fg=YELLOW,
                     bg=BG3,
                     cursor='question_arrow'
@@ -2626,10 +3608,10 @@ if ($state_disable_defender_notifs -ne -1) { $disable_defender_notifs = ($state_
                 boot_help.pack(side='left', padx=(6, 0))
                 self._attach_tooltip(
                     boot_help,
-                    "Otimiza inicializaÃ§Ã£o do Windows sem remover apps:\n"
-                    "â€¢ Ativa Fast Startup (inicializaÃ§Ã£o hÃ­brida)\n"
-                    "â€¢ Reduz timeout do menu de boot\n"
-                    "â€¢ Remove atraso inicial de startup do Explorer\n"
+                    "Otimiza inicialização do Windows sem remover apps:\n"
+                    "• Ativa Fast Startup (inicialização híbrida)\n"
+                    "• Reduz timeout do menu de boot\n"
+                    "• Remove atraso inicial de startup do Explorer\n"
                     "Requer Administrador para aplicar tudo."
                 )
 
@@ -2637,7 +3619,7 @@ if ($state_disable_defender_notifs -ne -1) { $disable_defender_notifs = ($state_
                 lag_help = tk.Label(
                     title_row,
                     text='?',
-                    font=("Consolas", 8, "bold"),
+                    font=("Consolas", 11, "bold"),
                     fg=YELLOW,
                     bg=BG3,
                     cursor='question_arrow'
@@ -2645,17 +3627,17 @@ if ($state_disable_defender_notifs -ne -1) { $disable_defender_notifs = ($state_
                 lag_help.pack(side='left', padx=(6, 0))
                 self._attach_tooltip(
                     lag_help,
-                    "Mostra latÃªncia do sistema em tempo real (ms),\n"
+                    "Mostra latência do sistema em tempo real (ms),\n"
                     "calculada com telemetria real do kernel: DPC, IRQ,\n"
                     "fila de processador, context switch e carga atual.\n"
-                    "O botÃ£o aplica ajustes de baixa latÃªncia no Windows."
+                    "O botão aplica ajustes de baixa latência no Windows."
                 )
 
             if key == 'ram_usage':
                 btn = tk.Button(
                     inner,
-                    text="ðŸ§   LIBERAR RAM AGORA",
-                    font=("Consolas", 9, "bold"),
+                    text="🧠  LIBERAR RAM AGORA",
+                    font=("Consolas", 11, "bold"),
                     bg=YELLOW,
                     fg="#000000",
                     activebackground="#e6b800",
@@ -2673,8 +3655,8 @@ if ($state_disable_defender_notifs -ne -1) { $disable_defender_notifs = ($state_
 
                 hint = tk.Label(
                     inner,
-                    text="Sem fechar apps. Ajuste seguro de memÃ³ria.",
-                    font=("Consolas", 8),
+                    text="Sem fechar apps. Ajuste seguro de memória.",
+                    font=("Consolas", 11),
                     fg=WHITE2,
                     bg=BG3,
                     anchor='w',
@@ -2687,8 +3669,8 @@ if ($state_disable_defender_notifs -ne -1) { $disable_defender_notifs = ($state_
             elif key == 'boot_time':
                 btn = tk.Button(
                     inner,
-                    text="ðŸš€  OTIMIZAR BOOT",
-                    font=("Consolas", 9, "bold"),
+                    text="🚀  APLICAR BOOT",
+                    font=("Consolas", 11, "bold"),
                     bg="#8f1021",
                     fg=WHITE,
                     activebackground="#b5152c",
@@ -2706,8 +3688,8 @@ if ($state_disable_defender_notifs -ne -1) { $disable_defender_notifs = ($state_
 
                 hint = tk.Label(
                     inner,
-                    text="Ajuste seguro de inicializaÃ§Ã£o do Windows.",
-                    font=("Consolas", 8),
+                    text="Ajuste seguro de inicialização do Windows.",
+                    font=("Consolas", 11),
                     fg=WHITE2,
                     bg=BG3,
                     anchor='w',
@@ -2730,8 +3712,8 @@ if ($state_disable_defender_notifs -ne -1) { $disable_defender_notifs = ($state_
 
                 btn = tk.Button(
                     inner,
-                    text="ðŸŽ¯  OTIMIZAR INPUT LAG",
-                    font=("Consolas", 9, "bold"),
+                    text="🎯  APLICAR LATÊNCIA",
+                    font=("Consolas", 11, "bold"),
                     bg="#8f1021",
                     fg=WHITE,
                     activebackground="#b5152c",
@@ -2750,8 +3732,8 @@ if ($state_disable_defender_notifs -ne -1) { $disable_defender_notifs = ($state_
                 # Botão Reverter
                 revert_btn = tk.Button(
                     inner,
-                    text="â†¶  REVERTER MUDANÃ‡AS",
-                    font=("Consolas", 8),
+                    text="↶  REVERTER MUDANÇAS",
+                    font=("Consolas", 11),
                     bg="#444444",
                     fg=WHITE2,
                     activebackground="#555555",
@@ -2769,8 +3751,8 @@ if ($state_disable_defender_notifs -ne -1) { $disable_defender_notifs = ($state_
 
                 hint = tk.Label(
                     inner,
-                    text="OtimizaÃ§Ãµes 100% SEGURAS e REVERSÃVEIS (clique REVERTER para desfazer)",
-                    font=("Consolas", 8),
+                    text="Ajustes 100% seguros e reversíveis (clique REVERTER para desfazer)",
+                    font=("Consolas", 11),
                     fg=WHITE2,
                     bg=BG3,
                     anchor='w',
@@ -2792,7 +3774,7 @@ if ($state_disable_defender_notifs -ne -1) { $disable_defender_notifs = ($state_
         tk.Frame(ai_card, bg=accent_cyan, height=1).pack(fill='x')
         tk.Label(
             ai_card,
-            text="â¬¡ IA ANALISE",
+            text="⬡ IA ANALITICA",
             font=("Consolas", 11, "bold"),
             fg="#ff5a6e",
             bg=card_bg,
@@ -2800,21 +3782,21 @@ if ($state_disable_defender_notifs -ne -1) { $disable_defender_notifs = ($state_
             pady=9
         ).pack(anchor='w')
 
-        ai_meta = tk.Frame(ai_card, bg=card_bg)
+        ai_meta = tk.Frame(ai_card, bg="#121a28", highlightthickness=1, highlightbackground="#2b3850")
         ai_meta.pack(fill='x', padx=12, pady=(0, 6))
 
-        ai_meta_top = tk.Frame(ai_meta, bg=card_bg)
-        ai_meta_top.pack(fill='x')
+        ai_meta_top = tk.Frame(ai_meta, bg="#121a28")
+        ai_meta_top.pack(fill='x', padx=8, pady=7)
 
-        ai_status_col = tk.Frame(ai_meta_top, bg=card_bg)
+        ai_status_col = tk.Frame(ai_meta_top, bg="#121a28")
         ai_status_col.pack(side='left', fill='x', expand=True)
 
         self._ai_source_label = tk.Label(
             ai_status_col,
             text="Fonte: Local",
-            font=("Consolas", 9, "bold"),
+            font=("Consolas", 11, "bold"),
             fg="#57ff8f",
-            bg=card_bg,
+            bg="#121a28",
             anchor='w',
             justify='left'
         )
@@ -2823,9 +3805,9 @@ if ($state_disable_defender_notifs -ne -1) { $disable_defender_notifs = ($state_
         self._ai_updated_label = tk.Label(
             ai_status_col,
             text="Atualizado agora",
-            font=("Consolas", 9),
+            font=("Consolas", 11),
             fg="#b6bfcd",
-            bg=card_bg,
+            bg="#121a28",
             anchor='w',
             justify='left'
         )
@@ -2833,23 +3815,23 @@ if ($state_disable_defender_notifs -ne -1) { $disable_defender_notifs = ($state_
 
         self._btn_ai_refresh = tk.Button(
             ai_meta_top,
-            text="â†» Atualizar IA",
-            font=("Consolas", 9, "bold"),
-            bg="#8f1021",
+            text="ATUALIZAR ANALISE",
+            font=("Consolas", 11, "bold"),
+            bg="#b5152c",
             fg=WHITE,
-            activebackground="#b5152c",
+            activebackground="#d01b36",
             activeforeground=WHITE,
             relief='flat',
-            bd=1,
+            bd=0,
             highlightthickness=1,
-            highlightbackground="#c93a4d",
-            padx=10,
-            pady=4,
+            highlightbackground="#ff5a6e",
+            padx=14,
+            pady=6,
             cursor='hand2',
             command=self._refresh_ai_manual
         )
         self._btn_ai_refresh.pack(side='right', padx=(10, 0))
-        self._add_button_hover(self._btn_ai_refresh, "#8f1021", "#b5152c")
+        self._add_button_hover(self._btn_ai_refresh, "#b5152c", "#d01b36")
 
         def _layout_ai_meta(_evt=None):
             try:
@@ -2880,7 +3862,7 @@ if ($state_disable_defender_notifs -ne -1) { $disable_defender_notifs = ($state_
 
         self._ai_text = tk.Text(
             ai_text_wrap,
-            font=("Consolas", 9),
+            font=("Consolas", 11),
             bg="#141b29",
             fg="#d8deea",
             relief='flat',
@@ -2907,15 +3889,15 @@ if ($state_disable_defender_notifs -ne -1) { $disable_defender_notifs = ($state_
         self._ai_text.tag_configure('rec-detail-mid', foreground='#c7d0df')
         self._ai_text.tag_configure('rec-detail-bad', foreground='#ffb0ba')
 
-    # â”€â”€ Hardware Page â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+    # ── Hardware Page ────────────────────────────────────────────────────────
     def _build_page_analyze(self):
         page, page_inner = self._create_scrollable_page('analyze')
 
         card_bg = "#0f1118"
-        accent_cyan = "#20d7ff"
+        accent_cyan = "#ff6a1f"
         accent_red = "#ff2d3f"
 
-        tk.Label(page_inner, text="ANÃLISE DE HARDWARE",
+        tk.Label(page_inner, text="ANÁLISE DE HARDWARE",
                  font=FONT_HEAD, fg=RED, bg=BG2,
                  padx=20, pady=12).pack(anchor='w')
         tk.Frame(page_inner, bg=GRAY, height=1).pack(fill='x', padx=20)
@@ -2927,7 +3909,7 @@ if ($state_disable_defender_notifs -ne -1) { $disable_defender_notifs = ($state_
         tk.Label(
             top_hint,
             text="Telemetria em tempo real e leitura detalhada do hardware.",
-            font=("Consolas", 9),
+            font=("Consolas", 11),
             fg=WHITE2,
             bg=card_bg,
             padx=12,
@@ -2946,17 +3928,17 @@ if ($state_disable_defender_notifs -ne -1) { $disable_defender_notifs = ($state_
         self._hw_detail_frame.bind('<Configure>', self._on_hw_detail_frame_configure)
 
         tk.Label(self._hw_detail_frame,
-                 text="âŸ³  Escaneando...", font=FONT_BODY, fg=WHITE2, bg=BG2).pack(anchor='w')
+                 text="⟳  Escaneando...", font=FONT_BODY, fg=WHITE2, bg=BG2).pack(anchor='w')
 
-        btn_rescan = tk.Button(page_inner, text="â†º  REANALISAR",
+        btn_rescan = tk.Button(page_inner, text="↺  REANALISAR",
                                 font=("Consolas", 10, "bold"),
-                    bg="#1d2638", fg=WHITE, activebackground="#2f3f61",
+                    bg="#2a0f15", fg=WHITE, activebackground="#42111a",
                     relief='flat', bd=1, highlightthickness=1,
-                    highlightbackground="#3b4f73", padx=20, pady=8,
+                    highlightbackground="#65141f", padx=20, pady=8,
                                 cursor='hand2', command=self._start_scan)
         btn_rescan.pack(anchor='w', padx=20, pady=(0, 15))
         self._btn_rescan = btn_rescan
-        self._add_button_hover(self._btn_rescan, "#1d2638", "#2f3f61")
+        self._add_button_hover(self._btn_rescan, "#2a0f15", "#42111a")
 
     def _get_hw_detail_cols(self):
         try:
@@ -3007,26 +3989,26 @@ if ($state_disable_defender_notifs -ne -1) { $disable_defender_notifs = ($state_
         value_wrap = 560 if cols == 1 else 300
 
         items = [
-            ('os_version', "ðŸ–¥ï¸  WINDOWS / BUILD", hw.get('os_version', hw.get('os_name', '?'))),
-            ('cpu_name', "âš™ï¸  PROCESSADOR",         hw.get('cpu_name', '?')),
-            ('cpu_threads', "ðŸ”¢  NÃšCLEOS / THREADS", f"{hw.get('cpu_cores','?')} cores / {hw.get('cpu_threads','?')} threads"),
-            ('ram_total', "ðŸ’¾  MEMÃ“RIA RAM",         hw.get('ram_total', '?')),
-            ('ram_speed', "ðŸ“Š  VELOCIDADE RAM",      hw.get('ram_speed', '?')),
-            ('gpu', "ðŸŽ®  PLACA DE VÃDEO",            hw.get('gpu', '?')),
-            ('ethernet_adapter', "ðŸŒ  ADAPTADOR ETHERNET", hw.get('ethernet_adapter', 'NÃ£o detectado')),
-            ('network_adapters', "ðŸ›°ï¸  ADAPTADORES DE REDE", hw.get('network_adapters', 'NÃ£o detectado')),
-            ('storage', "ðŸ’¿  ARMAZENAMENTO",         hw.get('storage', '?')),
-            ('mobo', "ðŸ”§  PLACA-MÃƒE",                hw.get('mobo', '?')),
-            ('cpu_usage', "ðŸ“ˆ  USO DE CPU",          hw.get('cpu_usage', 'Atualizando...')),
-            ('ram_used', "ðŸ§®  RAM EM USO",           hw.get('ram_used', 'Atualizando...')),
-            ('ram_free', "ðŸ§   RAM LIVRE",            hw.get('ram_free', 'Atualizando...')),
+            ('os_version', "🖥ï¸  WINDOWS / BUILD", hw.get('os_version', hw.get('os_name', '?'))),
+            ('cpu_name', "⚙ï¸  PROCESSADOR",         hw.get('cpu_name', '?')),
+            ('cpu_threads', "🔢  NÚCLEOS / THREADS", f"{hw.get('cpu_cores','?')} cores / {hw.get('cpu_threads','?')} threads"),
+            ('ram_total', "💾  MEMÓRIA RAM",         hw.get('ram_total', '?')),
+            ('ram_speed', "📊  VELOCIDADE RAM",      hw.get('ram_speed', '?')),
+            ('gpu', "🎮  PLACA DE VÍDEO",            hw.get('gpu', '?')),
+            ('ethernet_adapter', "🌐  ADAPTADOR ETHERNET", hw.get('ethernet_adapter', 'Não detectado')),
+            ('network_adapters', "🛰ï¸  ADAPTADORES DE REDE", hw.get('network_adapters', 'Não detectado')),
+            ('storage', "💿  ARMAZENAMENTO",         hw.get('storage', '?')),
+            ('mobo', "🔧  PLACA-MÃE",                hw.get('mobo', '?')),
+            ('cpu_usage', "📈  USO DE CPU",          hw.get('cpu_usage', 'Atualizando...')),
+            ('ram_used', "🧮  RAM EM USO",           hw.get('ram_used', 'Atualizando...')),
+            ('ram_free', "🧠  RAM LIVRE",            hw.get('ram_free', 'Atualizando...')),
         ]
 
         if hw.get('cpu_has_pe', False):
-            items.insert(2, ('cpu_p_clock', "âš¡  CLOCK P-CORES", hw.get('cpu_p_clock', 'Atualizando...')))
-            items.insert(3, ('cpu_e_clock', "âš¡  CLOCK E-CORES", hw.get('cpu_e_clock', 'Atualizando...')))
+            items.insert(2, ('cpu_p_clock', "⚡  CLOCK P-CORES", hw.get('cpu_p_clock', 'Atualizando...')))
+            items.insert(3, ('cpu_e_clock', "⚡  CLOCK E-CORES", hw.get('cpu_e_clock', 'Atualizando...')))
         else:
-            items.insert(2, ('cpu_speed', "âš¡  CLOCK CPU", hw.get('cpu_speed', '?')))
+            items.insert(2, ('cpu_speed', "⚡  CLOCK CPU", hw.get('cpu_speed', '?')))
 
         for idx, (key, label, value) in enumerate(items):
             col = idx % cols
@@ -3037,24 +4019,24 @@ if ($state_disable_defender_notifs -ne -1) { $disable_defender_notifs = ($state_
             tk.Frame(card, bg=RED, height=2).pack(fill='x')
             inner = tk.Frame(card, bg=BG3)
             inner.pack(fill='both', padx=12, pady=8)
-            tk.Label(inner, text=label, font=("Consolas", 8), fg=WHITE2, bg=BG3).pack(anchor='w')
+            tk.Label(inner, text=label, font=("Consolas", 10), fg=WHITE2, bg=BG3).pack(anchor='w')
             value_lbl = tk.Label(inner, text=value, font=("Consolas", 10, "bold"),
                                  fg=WHITE, bg=BG3, wraplength=value_wrap, justify='left')
             value_lbl.pack(anchor='w', pady=(2, 0))
             self._hw_value_labels[key] = value_lbl
 
-    # â”€â”€ Optimize Page â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+    # ── Optimize Page ────────────────────────────────────────────────────────
     def _build_page_optimize(self):
         page = tk.Frame(self.content_frame, bg=BG2)
         self.pages['optimize'] = page
 
         card_bg = "#0f1118"
         card_bg_2 = "#131722"
-        accent_cyan = "#20d7ff"
+        accent_cyan = "#ff6a1f"
         accent_red = "#ff2d3f"
         accent_amber = "#f4c430"
 
-        tk.Label(page, text="PAINEL DE OTIMIZAÃ‡ÃƒO",
+        tk.Label(page, text="PAINEL DE OTIMIZAÇÃO",
                  font=FONT_HEAD, fg=RED, bg=BG2,
                  padx=20, pady=12).pack(anchor='w')
         tk.Frame(page, bg=GRAY, height=1).pack(fill='x', padx=20)
@@ -3071,15 +4053,15 @@ if ($state_disable_defender_notifs -ne -1) { $disable_defender_notifs = ($state_
 
         tk.Label(
             hero_inner,
-            text="PERFIL COMPETITIVO - SAFE TUNING",
+            text="PERFIL COMPETITIVO - AJUSTE SEGURO",
             font=("Consolas", 11, "bold"),
             fg=WHITE,
             bg=card_bg
         ).pack(anchor='w')
         tk.Label(
             hero_inner,
-            text="Otimizacoes agressivas de performance com foco em estabilidade para jogos e apps.",
-            font=("Consolas", 9),
+            text="Ajustes de desempenho com foco em estabilidade para jogos e aplicativos.",
+            font=("Consolas", 11),
             fg=WHITE2,
             bg=card_bg
         ).pack(anchor='w', pady=(3, 8))
@@ -3088,14 +4070,14 @@ if ($state_disable_defender_notifs -ne -1) { $disable_defender_notifs = ($state_
         chips.pack(fill='x')
         self._opt_hero_chip_labels = []
         for txt, fg_col in [
-            ("LATENCIA BAIXA", accent_cyan),
-            ("CPU/GPU PRIORITY", accent_red),
-            ("MEMORIA LIMPA", accent_amber),
+            ("LATÊNCIA BAIXA", accent_cyan),
+            ("PRIORIDADE CPU/GPU", accent_red),
+            ("MEMÓRIA LIMPA", accent_amber),
         ]:
             chip_lbl = tk.Label(
                 chips,
                 text=f" {txt} ",
-                font=("Consolas", 8, "bold"),
+                font=("Consolas", 10, "bold"),
                 fg=fg_col,
                 bg="#0b0e14",
                 padx=6,
@@ -3160,20 +4142,20 @@ if ($state_disable_defender_notifs -ne -1) { $disable_defender_notifs = ($state_
         opts_inner = tk.Frame(opts_card, bg=card_bg)
         opts_inner.pack(fill='both', expand=True, padx=12, pady=10)
 
-        tk.Label(opts_inner, text="MÃ“DULOS DE DESEMPENHO MÃXIMO",
-                 font=("Consolas", 11, "bold"), fg=YELLOW, bg=card_bg).pack(anchor='w')
+        tk.Label(opts_inner, text="MÓDULOS DE DESEMPENHO MÁXIMO",
+                 font=("Consolas", 12, "bold"), fg=YELLOW, bg=card_bg).pack(anchor='w')
         tk.Label(
             opts_inner,
             text="Perfil universal para todos os jogos e aplicativos.",
-            font=("Consolas", 9),
+            font=("Consolas", 12),
             fg=WHITE2,
             bg=card_bg
         ).pack(anchor='w', pady=(2, 8))
 
         self._opt_status_label = tk.Label(
             opts_inner,
-            text="Verificando status das otimizaÃ§Ãµes...",
-            font=("Consolas", 9, "bold"),
+            text="Verificando status das otimizações...",
+            font=("Consolas", 12, "bold"),
             fg=accent_cyan,
             bg=card_bg
         )
@@ -3181,8 +4163,8 @@ if ($state_disable_defender_notifs -ne -1) { $disable_defender_notifs = ($state_
 
         tk.Label(
             opts_inner,
-            text="â—» pendente   |   âœ“ selecionado   |   âœ“ persistente ativo",
-            font=("Consolas", 8),
+            text="◻ pendente   |   ✓ selecionado   |   ✓ persistente ativo",
+            font=("Consolas", 11),
             fg="#97a4bc",
             bg=card_bg
         ).pack(anchor='w', pady=(0, 8))
@@ -3190,27 +4172,32 @@ if ($state_disable_defender_notifs -ne -1) { $disable_defender_notifs = ($state_
         tk.Label(
             opts_inner,
             text="MODULOS BASE",
-            font=("Consolas", 8, "bold"),
+            font=("Consolas", 11, "bold"),
             fg=WHITE2,
             bg=card_bg
         ).pack(anchor='w', pady=(0, 6))
 
         self._opt_vars = {}
         safe_opts = [
-            ('perf_power',        'Plano de energia mÃ¡ximo + CPU em desempenho alto'),
-            ('perf_graphics',     'Prioridade mÃ¡xima para jogos (GPU/CPU scheduler)'),
-            ('force_hags',        'ForÃ§ar HAGS (experimental; OFF para compatibilidade global)'),
-            ('perf_input',        'Input/mouse/game mode para menor latÃªncia'),
+            ('perf_power',        'Plano de energia máximo + CPU em desempenho alto'),
+            ('remove_bloatware',  'Remover apps inúteis e componentes da Microsoft (Xbox, Copilot, Widgets, OneDrive)'),
+            ('disable_services',  'Desativar serviços desnecessários (SysMain, telemetria, Xbox)'),
+            ('perf_graphics',     'Prioridade máxima para jogos (GPU/CPU scheduler)'),
+            ('force_hags',        'Forçar HAGS (experimental; OFF para compatibilidade global)'),
+            ('perf_input',        'Input/mouse/game mode para menor latência'),
+            ('perf_runtime_priority', 'Priorizar automaticamente processos de jogos/emuladores em execução'),
             ('perf_network',      'Rede otimizada para jogos (sem desativar update)'),
-            ('perf_tcp_latency',  'TCP de baixa latÃªncia (Nagle OFF + ACK rÃ¡pido nas interfaces)'),
+            ('perf_nic',          'Ajuste de NIC para menor latência (Interrupt Moderation)'),
+            ('perf_tcp_latency',  'TCP de baixa latência (Nagle OFF + ACK rápido nas interfaces)'),
             ('perf_kernel_sched', 'Escalonador do kernel otimizado para threads em foreground'),
             ('perf_mpo_fix',      'Desativar MPO (corrige stutter/flicker em alguns drivers)'),
-            ('perf_storage',      'Limpeza de temporÃ¡rios + otimizaÃ§Ã£o de memÃ³ria segura'),
+            ('perf_storage',      'Limpeza de temporários + otimização de memória segura'),
             ('perf_visuals',      'Efeitos visuais focados em performance'),
+            ('perf_stability',    'Ajustes finais de estabilidade/throughput do sistema'),
         ]
 
         for key, text in safe_opts:
-            var = tk.BooleanVar(value=(key != 'force_hags'))
+            var = tk.BooleanVar(value=False)
             self._opt_vars[key] = var
             cb = tk.Checkbutton(
                 opts_inner,
@@ -3219,7 +4206,7 @@ if ($state_disable_defender_notifs -ne -1) { $disable_defender_notifs = ($state_
                 onvalue=True,
                 offvalue=False,
                 indicatoron=False,
-                font=("Consolas", 10, "bold"),
+                font=("Consolas", 12, "bold"),
                 fg="#d9e1f2",
                 bg="#101624",
                 selectcolor="#101624",
@@ -3248,44 +4235,44 @@ if ($state_disable_defender_notifs -ne -1) { $disable_defender_notifs = ($state_
 
         self._legacy_toggle_btn = tk.Button(
             opts_inner,
-            text="â–¸ Mostrar opÃ§Ãµes avanÃ§adas legadas",
+            text="▸ Mostrar opções avançadas legadas",
             font=("Consolas", 10, "bold"),
-            bg=card_bg_2,
-            fg=accent_amber,
-            activebackground="#242f44",
-            activeforeground=YELLOW,
+            bg="#1f0e13",
+            fg="#ff9ba6",
+            activebackground="#331018",
+            activeforeground=WHITE,
             relief='flat',
             bd=1,
             highlightthickness=1,
-            highlightbackground="#2a3347",
+            highlightbackground="#5c1520",
             padx=10,
             pady=6,
             cursor='hand2',
             command=self._toggle_legacy_opts
         )
         self._legacy_toggle_btn.pack(anchor='w')
-        self._add_button_hover(self._legacy_toggle_btn, card_bg_2, "#2b3a52")
+        self._add_button_hover(self._legacy_toggle_btn, "#1f0e13", "#331018")
 
         self._legacy_opts_frame = tk.Frame(opts_inner, bg=card_bg)
 
         tk.Label(
             self._legacy_opts_frame,
             text="MODULOS AVANCADOS (LEGADOS)",
-            font=("Consolas", 8, "bold"),
+            font=("Consolas", 11, "bold"),
             fg=WHITE2,
             bg=card_bg
         ).pack(anchor='w', pady=(4, 6))
 
         legacy_opts = [
-            ('disable_wu',            'Desativar Windows Update completamente (nÃ£o recebe atualizaÃ§Ãµes de seguranÃ§a)'),
-            ('disable_core_isolation','Desativar Isolamento de NÃºcleo (pode melhorar FPS em alguns cenÃ¡rios)'),
-            ('disable_spooler',       'Desativar Print Spooler (somente se nÃ£o usa impressora)'),
+            ('disable_wu',            'Desativar Windows Update completamente (não recebe atualizações de segurança)'),
+            ('disable_core_isolation','Desativar Isolamento de Núcleo (pode melhorar FPS em alguns cenários)'),
+            ('disable_spooler',       'Desativar Print Spooler (somente se não usa impressora)'),
             ('disable_defender',      'Desativar Windows Defender completamente (RISCO ALTO)'),
-            ('disable_defender_notifs','Desativar apenas notificaÃ§Ãµes do Windows Defender'),
+            ('disable_defender_notifs','Desativar apenas notificações do Windows Defender'),
         ]
 
         for key, text in legacy_opts:
-            var = tk.BooleanVar(value=(key == 'disable_defender_notifs'))
+            var = tk.BooleanVar(value=False)
             self._opt_vars[key] = var
             cb = tk.Checkbutton(
                 self._legacy_opts_frame,
@@ -3294,7 +4281,7 @@ if ($state_disable_defender_notifs -ne -1) { $disable_defender_notifs = ($state_
                 onvalue=True,
                 offvalue=False,
                 indicatoron=False,
-                font=("Consolas", 9, "bold"),
+                font=("Consolas", 11, "bold"),
                 fg="#bfc9dc",
                 bg="#141922",
                 selectcolor="#141922",
@@ -3329,15 +4316,15 @@ if ($state_disable_defender_notifs -ne -1) { $disable_defender_notifs = ($state_
         tk.Label(
             prog_inner,
             text="STATUS DA OTIMIZACAO",
-            font=("Consolas", 10, "bold"),
+            font=("Consolas", 12, "bold"),
             fg=YELLOW,
             bg=card_bg
         ).pack(anchor='w')
 
         self._prog_label = tk.Label(
             prog_inner,
-            text="Pronto para otimizar",
-            font=("Consolas", 10, "bold"),
+            text="Pronto para aplicar",
+            font=("Consolas", 12, "bold"),
             fg=WHITE,
             bg=card_bg
         )
@@ -3346,7 +4333,7 @@ if ($state_disable_defender_notifs -ne -1) { $disable_defender_notifs = ($state_
         tk.Label(
             prog_inner,
             text="Acompanhe o progresso em tempo real durante a aplicacao dos modulos.",
-            font=("Consolas", 8),
+            font=("Consolas", 10),
             fg=WHITE2,
             bg=card_bg,
             justify='left',
@@ -3354,7 +4341,7 @@ if ($state_disable_defender_notifs -ne -1) { $disable_defender_notifs = ($state_
             anchor='w'
         ).pack(anchor='w', pady=(0, 8))
 
-        self._prog_canvas = tk.Canvas(prog_inner, height=20, bg="#1a1f2a", bd=0, highlightthickness=0)
+        self._prog_canvas = tk.Canvas(prog_inner, height=24, bg="#090b10", bd=0, highlightthickness=0)
         self._prog_canvas.pack(fill='x', pady=(0, 4))
         self._prog_value = 0
         self._draw_progress(0)
@@ -3371,7 +4358,7 @@ if ($state_disable_defender_notifs -ne -1) { $disable_defender_notifs = ($state_
 
         self._opt_btn = tk.Button(
             btn_inner,
-            text="INICIAR OTIMIZAÃ‡ÃƒO MÃXIMA SEGURA",
+            text="APLICAR MÓDULOS MARCADOS",
             font=("Consolas", 12, "bold"),
             bg="#8f1021",
             fg=WHITE,
@@ -3391,7 +4378,7 @@ if ($state_disable_defender_notifs -ne -1) { $disable_defender_notifs = ($state_
 
         self._opt_revert_btn = tk.Button(
             btn_inner,
-            text="â†¶  REVERTER OTIMIZAÃ‡Ã•ES GLOBAIS",
+            text="↶  REVERTER OTIMIZAÇÕES GLOBAIS",
             font=("Consolas", 10, "bold"),
             bg="#2a2a2f",
             fg=WHITE2,
@@ -3413,8 +4400,8 @@ if ($state_disable_defender_notifs -ne -1) { $disable_defender_notifs = ($state_
         if not is_admin():
             tk.Label(
                 btn_inner,
-                text="NecessÃ¡rio executar como Administrador para melhor resultado",
-                font=("Consolas", 9),
+                text="Necessário executar como Administrador para melhor resultado",
+                font=("Consolas", 11),
                 fg=YELLOW,
                 bg=card_bg,
                 wraplength=360,
@@ -3430,7 +4417,7 @@ if ($state_disable_defender_notifs -ne -1) { $disable_defender_notifs = ($state_
         self._legacy_opts_visible = not self._legacy_opts_visible
         if self._legacy_opts_visible:
             self._legacy_opts_frame.pack(fill='x', pady=(6, 0))
-            self._legacy_toggle_btn.configure(text="â–¾ Ocultar opÃ§Ãµes avanÃ§adas legadas")
+            self._legacy_toggle_btn.configure(text="▾ Ocultar opções avançadas legadas")
             try:
                 if self._opt_page_canvas and self._opt_scroll_inner:
                     self.root.update_idletasks()
@@ -3444,7 +4431,7 @@ if ($state_disable_defender_notifs -ne -1) { $disable_defender_notifs = ($state_
                 pass
         else:
             self._legacy_opts_frame.pack_forget()
-            self._legacy_toggle_btn.configure(text="â–¸ Mostrar opÃ§Ãµes avanÃ§adas legadas")
+            self._legacy_toggle_btn.configure(text="▸ Mostrar opções avançadas legadas")
 
     def _draw_progress(self, pct):
         self._prog_canvas.update_idletasks()
@@ -3458,15 +4445,60 @@ if ($state_disable_defender_notifs -ne -1) { $disable_defender_notifs = ($state_
             return
 
         fill_w = int((w * pct) / 100)
+        inner_x = 2
+        inner_y = 2
+        inner_w = max(0, w - 4)
+        inner_h = max(0, h - 4)
+        fill_inner_w = max(0, min(inner_w, fill_w - 4))
+
         self._prog_canvas.delete('all')
-        self._prog_canvas.create_rectangle(0, 0, w, h, fill=GRAY, outline='')
+        self._prog_canvas.configure(bg="#090b10")
+        self._prog_canvas.create_rectangle(0, 0, w, h, fill="#090b10", outline="#4a0d17", width=1)
+        self._prog_canvas.create_rectangle(inner_x, inner_y, w - inner_x, h - inner_y, fill="#11131a", outline="")
+
         if fill_w > 0:
-            self._prog_canvas.create_rectangle(0, 0, fill_w, h, fill=RED, outline='')
-            # Brilho
-            self._prog_canvas.create_rectangle(0, 0, fill_w, 4,
-                                                fill=RED2, outline='', stipple='gray50')
-        self._prog_canvas.create_text(w // 2, h // 2, text=f"{pct}%",
-                                       fill=WHITE, font=("Consolas", 9, "bold"))
+            end_x = min(w - 3, fill_w)
+            body_end = max(inner_x + 1, end_x - 7)
+
+            # Corpo principal da barra.
+            self._prog_canvas.create_rectangle(inner_x, inner_y, body_end, h - inner_y, fill="#b20d1f", outline="")
+            self._prog_canvas.create_rectangle(inner_x, inner_y, body_end, inner_y + 5, fill="#ff4057", outline="")
+            self._prog_canvas.create_rectangle(inner_x, h - 5, body_end, h - inner_y, fill="#7c0915", outline="")
+
+            # Borda inclinada no fim da barra para puxar o estilo da logo.
+            self._prog_canvas.create_polygon(
+                body_end, inner_y,
+                end_x, inner_y,
+                min(w - 2, end_x + 6), h // 2,
+                end_x, h - inner_y,
+                body_end, h - inner_y,
+                fill="#ff2c3f",
+                outline="#ffd7dc"
+            )
+
+            # Faixas diagonais para dar leitura de movimento.
+            stripe_step = 22
+            for x in range(inner_x + 4, max(inner_x + 4, body_end - 10), stripe_step):
+                x2 = min(body_end - 2, x + 10)
+                self._prog_canvas.create_polygon(
+                    x, inner_y,
+                    x2, inner_y,
+                    x2 - 6, h - inner_y,
+                    x - 6, h - inner_y,
+                    fill="#ff6676",
+                    outline=''
+                )
+
+            # Faixa superior brilhante.
+            self._prog_canvas.create_rectangle(inner_x, inner_y, body_end, inner_y + 2, fill="#ffd0d6", outline='')
+
+            # Ponta de brilho no fim.
+            self._prog_canvas.create_rectangle(max(inner_x, body_end - 2), inner_y + 1, end_x, h - inner_y - 1, fill="#ffd0d6", outline='')
+
+        # Percentual mais à direita, no mesmo espírito da arte de jogo.
+        pct_text_x = max(24, w - 20)
+        self._prog_canvas.create_text(pct_text_x, h // 2, text=f"{pct}%",
+                                       fill="#ffd8dc", font=("Consolas", 11, "bold"), anchor='e')
 
     def _draw_scan_loading(self, pct, phase):
         if not hasattr(self, '_hw_loading_canvas'):
@@ -3475,38 +4507,60 @@ if ($state_disable_defender_notifs -ne -1) { $disable_defender_notifs = ($state_
         canvas = self._hw_loading_canvas
         canvas.update_idletasks()
         w = canvas.winfo_width() or 560
-        h = 22
+        h = 24
         fill_w = max(0, min(w, int(w * (pct / 100.0))))
 
         canvas.delete('all')
-        canvas.create_rectangle(0, 0, w, h, fill="#101017", outline='')
+        canvas.configure(bg="#08090d")
+        canvas.create_rectangle(0, 0, w, h, fill="#08090d", outline="#4a0d17", width=1)
+        canvas.create_rectangle(2, 2, w - 2, h - 2, fill="#10131a", outline='')
         if fill_w > 0:
-            canvas.create_rectangle(0, 0, fill_w, h, fill="#cf1b2f", outline='')
-            canvas.create_rectangle(0, 0, fill_w, 4, fill="#ff4d5e", outline='')
+            inner_x = 2
+            inner_y = 2
+            inner_h = h - 4
+            end_x = min(w - 3, fill_w)
+            body_end = max(inner_x + 1, end_x - 7)
+
+            canvas.create_rectangle(inner_x, inner_y, body_end, inner_y + inner_h, fill="#b80f22", outline='')
+            canvas.create_rectangle(inner_x, inner_y, body_end, inner_y + 4, fill="#ff4057", outline='')
+            canvas.create_rectangle(inner_x, h - 6, body_end, h - 2, fill="#7c0915", outline='')
+
+            canvas.create_polygon(
+                body_end, inner_y,
+                end_x, inner_y,
+                min(w - 2, end_x + 7), h // 2,
+                end_x, h - inner_y,
+                body_end, h - inner_y,
+                fill="#ff2c3f",
+                outline="#ffd0d6"
+            )
 
             # Barras em movimento para emular rastros de energia no estilo OperaGX.
-            step = 38
+            step = 26
             offset = (phase * 7) % step
             x = -offset
-            while x < fill_w:
+            while x < body_end:
                 canvas.create_polygon(
-                    x, h,
-                    x + 8, h,
-                    x + 20, 0,
-                    x + 12, 0,
-                    fill="#ff7682",
+                    x, inner_y,
+                    x + 10, inner_y,
+                    x + 18, h - inner_y,
+                    x + 8, h - inner_y,
+                    fill="#ff6676",
                     outline=''
                 )
                 x += step
+
+            canvas.create_rectangle(inner_x, inner_y, body_end, inner_y + 2, fill="#ffd0d6", outline='')
+            canvas.create_rectangle(max(inner_x, body_end - 2), inner_y + 1, end_x, h - inner_y - 1, fill="#ffd0d6", outline='')
 
             # Mini raios durante o scan.
             for i in range(3):
                 lx = min(fill_w - 10, max(8, int(fill_w * (0.25 + i * 0.24))))
                 if lx <= 8:
                     continue
-                canvas.create_text(lx, h // 2, text="âš¡", fill=WHITE, font=("Consolas", 9, "bold"))
+                canvas.create_text(lx, h // 2, text="⚡", fill="#fff6f7", font=("Consolas", 11, "bold"))
 
-        canvas.create_text(w // 2, h // 2, text=f"{pct}%", fill=WHITE, font=("Consolas", 9, "bold"))
+        canvas.create_text(w // 2, h // 2, text=f"{pct}%", fill="#ffe1e4", font=("Consolas", 11, "bold"))
 
     def _animate_scan_loading(self):
         if not self._scan_in_progress:
@@ -3535,7 +4589,7 @@ if ($state_disable_defender_notifs -ne -1) { $disable_defender_notifs = ($state_
             self._scan_loading_job = None
 
         if hasattr(self, '_btn_rescan'):
-            self._btn_rescan.configure(state='disabled', text='â³  ESCANEANDO...')
+            self._btn_rescan.configure(state='disabled', text='⏳  ESCANEANDO...')
 
         if hasattr(self, '_hw_summary_frame'):
             for w in self._hw_summary_frame.winfo_children():
@@ -3543,7 +4597,7 @@ if ($state_disable_defender_notifs -ne -1) { $disable_defender_notifs = ($state_
 
             self._hw_loading_title = tk.Label(
                 self._hw_summary_frame,
-                text="âš¡ SINCRONIZANDO SENSORES",
+                text="⚡ SINCRONIZANDO SENSORES",
                 font=("Consolas", 10, "bold"), fg=RED2, bg=BG3
             )
             self._hw_loading_title.pack(anchor='w', pady=(5, 2))
@@ -3587,20 +4641,20 @@ if ($state_disable_defender_notifs -ne -1) { $disable_defender_notifs = ($state_
             self._scan_loading_job = None
 
         if hasattr(self, '_btn_rescan'):
-            self._btn_rescan.configure(state='normal', text='â†º  REANALISAR')
+            self._btn_rescan.configure(state='normal', text='↺  REANALISAR')
 
         if hasattr(self, '_hw_loading_canvas'):
             self._draw_scan_loading(100, self._scan_loading_phase)
         if hasattr(self, '_hw_loading_pct'):
             self._hw_loading_pct.configure(text='100%')
 
-    # â”€â”€ Log Page â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+    # ── Log Page ─────────────────────────────────────────────────────────────
     def _build_page_log(self):
         page = tk.Frame(self.content_frame, bg=BG2)
         self.pages['log'] = page
 
         card_bg = "#0f1118"
-        accent_cyan = "#20d7ff"
+        accent_cyan = "#ff6a1f"
         accent_red = "#ff2d3f"
 
         hdr = tk.Frame(page, bg=card_bg)
@@ -3609,11 +4663,11 @@ if ($state_disable_defender_notifs -ne -1) { $disable_defender_notifs = ($state_
         tk.Frame(hdr, bg=accent_cyan, height=1).pack(fill='x')
         hdr_inner = tk.Frame(hdr, bg=card_bg)
         hdr_inner.pack(fill='x', padx=10, pady=8)
-        tk.Label(hdr_inner, text="LOG DE OPERAÃ‡Ã•ES",
+        tk.Label(hdr_inner, text="LOG DE OPERAÇÕES",
                  font=FONT_HEAD, fg=RED, bg=card_bg).pack(side='left')
-        tk.Button(hdr_inner, text="ðŸ—‘  LIMPAR", font=FONT_SMALL,
-                  bg="#1d2638", fg=WHITE2, activebackground="#2f3f61",
-                  relief='flat', bd=1, highlightthickness=1, highlightbackground="#3b4f73", padx=10, pady=4,
+        tk.Button(hdr_inner, text="🗑  LIMPAR", font=("Segoe UI", 12),
+                  bg="#2a0f15", fg=WHITE2, activebackground="#42111a",
+                  relief='flat', bd=1, highlightthickness=1, highlightbackground="#65141f", padx=10, pady=4,
                   cursor='hand2',
                   command=self._clear_log).pack(side='right')
 
@@ -3626,7 +4680,7 @@ if ($state_disable_defender_notifs -ne -1) { $disable_defender_notifs = ($state_
 
         self._log_text = tk.Text(
             txt_frame,
-            font=FONT_MONO, bg=card_bg, fg=WHITE2,
+            font=("Consolas", 12), bg=card_bg, fg=WHITE2,
             relief='flat', bd=0, wrap='word',
             state='disabled', selectbackground=GRAY2
         )
@@ -3660,15 +4714,15 @@ if ($state_disable_defender_notifs -ne -1) { $disable_defender_notifs = ($state_
         self._log_text.delete('1.0', 'end')
         self._log_text.configure(state='disabled')
 
-    # â”€â”€ Settings Page â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+    # ── Settings Page ────────────────────────────────────────────────────────
     def _build_page_settings(self):
         page, page_inner = self._create_scrollable_page('settings')
 
         card_bg = "#0f1118"
-        accent_cyan = "#20d7ff"
+        accent_cyan = "#ff6a1f"
         accent_red = "#ff2d3f"
 
-        tk.Label(page_inner, text="CONFIGURAÃ‡Ã•ES",
+        tk.Label(page_inner, text="CONFIGURAÇÕES",
                  font=FONT_HEAD, fg=RED, bg=BG2,
                  padx=20, pady=12).pack(anchor='w')
         tk.Frame(page_inner, bg=GRAY, height=1).pack(fill='x', padx=20)
@@ -3684,13 +4738,11 @@ if ($state_disable_defender_notifs -ne -1) { $disable_defender_notifs = ($state_
         about = tk.Frame(card, bg=card_bg)
         about.pack(fill='both', padx=15, pady=15)
 
-        tk.Label(about, text="APEX OPTIMIZER",
+        tk.Label(about, text="APPEX OPTIMIZER",
              font=("Consolas", 16, "bold"), fg=RED, bg=card_bg).pack(anchor='w')
-        tk.Label(about, text=f"VersÃ£o: {APP_VERSION}",
-             font=FONT_BODY, fg=WHITE2, bg=card_bg).pack(anchor='w', pady=(4, 0))
         tk.Label(about,
-                 text="Otimizador automÃ¡tico de Windows para gaming competitivo.\n"
-                      "Analisa hardware e aplica tweaks via PowerShell e Registry.\n"
+                  text="Otimizador automático de Windows para jogos competitivos.\n"
+                      "Analisa hardware e aplica ajustes via PowerShell e Registro.\n"
                       "Execute sempre como Administrador para resultado completo.",
                  font=FONT_BODY, fg=WHITE2, bg=card_bg, justify='left').pack(anchor='w', pady=(8, 0))
 
@@ -3701,25 +4753,82 @@ if ($state_disable_defender_notifs -ne -1) { $disable_defender_notifs = ($state_
         tk.Frame(restart_card, bg=accent_cyan, height=1).pack(fill='x')
         r_inner = tk.Frame(restart_card, bg=card_bg)
         r_inner.pack(fill='both', padx=15, pady=12)
-        tk.Label(r_inner, text="Reiniciar PC (aplicar todas as mudanÃ§as)",
-             font=("Consolas", 10, "bold"), fg=YELLOW, bg=card_bg).pack(anchor='w')
-        tk.Button(r_inner, text="ðŸ”„  REINICIAR AGORA",
+        tk.Label(r_inner, text="Reiniciar PC (aplicar todas as mudanças)",
+                 font=("Consolas", 11, "bold"), fg=YELLOW, bg=card_bg).pack(anchor='w')
+        tk.Button(r_inner, text="🔄  REINICIAR AGORA",
                   font=FONT_BODY, bg=YELLOW, fg="#000",
               activebackground="#e6b800", relief='flat', bd=1, highlightthickness=1, highlightbackground="#ffe07a",
                   padx=15, pady=6, cursor='hand2',
                   command=lambda: subprocess.run(['shutdown', '/r', '/t', '10',
-                                                  '/c', 'APEX OPTIMIZER â€” Reiniciando para aplicar otimizaÃ§Ãµes'],
+                                                  '/c', 'APPEX OPTIMIZER — Reiniciando para aplicar otimizações'],
                                                  capture_output=True)).pack(anchor='w', pady=(8, 0))
 
-    # â”€â”€ Status bar â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+        # Preferências da interface
+        ui_card = tk.Frame(inner, bg=card_bg)
+        ui_card.pack(fill='x', pady=(0, 12))
+        tk.Frame(ui_card, bg=accent_cyan, height=2).pack(fill='x')
+        tk.Frame(ui_card, bg=accent_red, height=1).pack(fill='x')
+        u_inner = tk.Frame(ui_card, bg=card_bg)
+        u_inner.pack(fill='both', padx=15, pady=12)
+
+        tk.Label(
+            u_inner,
+            text="INTERFACE",
+            font=("Consolas", 11, "bold"),
+            fg=accent_cyan,
+            bg=card_bg
+        ).pack(anchor='w')
+
+        self._ui_sound_var = tk.BooleanVar(value=self._ui_sound_enabled)
+        ui_sound_cb = tk.Checkbutton(
+            u_inner,
+            text="Sons da interface (encaixe da janela)",
+            variable=self._ui_sound_var,
+            onvalue=True,
+            offvalue=False,
+            indicatoron=False,
+            font=("Consolas", 10, "bold"),
+            fg="#d9e1f2",
+            bg="#101624",
+            selectcolor="#101624",
+            activebackground="#1a2338",
+            activeforeground=WHITE,
+            relief='flat',
+            bd=1,
+            highlightthickness=1,
+            highlightbackground="#2a3347",
+            highlightcolor=accent_cyan,
+            padx=12,
+            pady=8,
+            cursor='hand2',
+            command=self._on_ui_sound_toggle
+        )
+        ui_sound_cb.pack(anchor='w', fill='x', pady=(8, 4))
+
+        tk.Label(
+            u_inner,
+            text="Desative para manter o app totalmente silencioso.",
+            font=("Consolas", 10),
+            fg=WHITE2,
+            bg=card_bg
+        ).pack(anchor='w')
+
+    def _on_ui_sound_toggle(self):
+        self._ui_sound_enabled = bool(self._ui_sound_var.get()) if self._ui_sound_var is not None else True
+        self._set_status(
+            'Sons da interface ativados' if self._ui_sound_enabled else 'Sons da interface desativados',
+            GREEN if self._ui_sound_enabled else YELLOW
+        )
+
+    # ── Status bar ────────────────────────────────────────────────────────────
     def _build_statusbar(self):
-        sb = tk.Frame(self.root, bg="#0b0f17", height=30)
+        sb = tk.Frame(self.root, bg="#07090d", height=30)
         sb.pack(fill='x', side='bottom')
 
         tk.Frame(sb, bg=RED, height=1).pack(fill='x', side='top')
-        tk.Frame(sb, bg="#20d7ff", height=1).pack(fill='x', side='top')
+        tk.Frame(sb, bg="#ff6a1f", height=1).pack(fill='x', side='top')
 
-        sb_body = tk.Frame(sb, bg="#0b0f17")
+        sb_body = tk.Frame(sb, bg="#07090d")
         sb_body.pack(fill='both', expand=True)
 
         self._time_label = tk.Label(
@@ -3727,7 +4836,7 @@ if ($state_disable_defender_notifs -ne -1) { $disable_defender_notifs = ($state_
             text="",
             font=FONT_SMALL,
             fg=WHITE2,
-            bg="#0b0f17",
+            bg="#07090d",
             padx=12,
             anchor='e'
         )
@@ -3735,10 +4844,10 @@ if ($state_disable_defender_notifs -ne -1) { $disable_defender_notifs = ($state_
 
         self._status_label = tk.Label(
             sb_body,
-            text="â— Pronto",
+            text="● Pronto",
             font=FONT_SMALL,
-            fg=GREEN,
-            bg="#0b0f17",
+            fg=RED2,
+            bg="#07090d",
             padx=12,
             anchor='w',
             justify='left'
@@ -3757,7 +4866,7 @@ if ($state_disable_defender_notifs -ne -1) { $disable_defender_notifs = ($state_
         if len(clean) > 90:
             clean = clean[:87] + '...'
         self._status_base_color = color
-        self.root.after(0, lambda: self._status_label.configure(text=f"â— {clean}", fg=color))
+        self.root.after(0, lambda: self._status_label.configure(text=f"● {clean}", fg=color))
 
     def _animate_status_indicator(self):
         if not getattr(self, '_status_label', None):
@@ -3766,7 +4875,7 @@ if ($state_disable_defender_notifs -ne -1) { $disable_defender_notifs = ($state_
 
         self._status_pulse_phase = (self._status_pulse_phase + 1) % 120
         wave = (math.sin(self._status_pulse_phase / 9.0) + 1.0) / 2.0
-        col = self._blend_hex(str(self._status_base_color), "#ffffff", 0.06 + wave * 0.30)
+        col = self._blend_hex(str(self._status_base_color), "#ffffff", 0.10 + wave * 0.36)
         try:
             self._status_label.configure(fg=col)
         except:
@@ -3969,10 +5078,10 @@ if ($state_disable_defender_notifs -ne -1) { $disable_defender_notifs = ($state_
             except:
                 pass
 
-    # â”€â”€ Scan â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+    # ── Scan ─────────────────────────────────────────────────────────────────
     def _start_scan(self):
         if self._scan_in_progress:
-            self._set_status("Escaneamento jÃ¡ em andamento...", YELLOW)
+            self._set_status("Escaneamento já em andamento...", YELLOW)
             return
 
         self._start_scan_loading_animation()
@@ -4005,23 +5114,21 @@ if ($state_disable_defender_notifs -ne -1) { $disable_defender_notifs = ($state_
             ("RAM", f"{hw.get('ram_total','?')} @ {hw.get('ram_speed','?')}"),
             ("GPU", hw.get('gpu', '?')),
             ("WIN", hw.get('os_version', hw.get('os_name', '?'))),
-            ("REDE", hw.get('ethernet_adapter', hw.get('network_adapters', 'NÃ£o detectado'))),
+            ("REDE", hw.get('ethernet_adapter', hw.get('network_adapters', 'Não detectado'))),
         ]
         for label, value in items:
             row = tk.Frame(self._hw_summary_frame, bg=BG3)
             row.pack(fill='x', pady=2)
-            tk.Label(row, text=f"{label}:", font=("Consolas", 9, "bold"),
+            tk.Label(row, text=f"{label}:", font=("Consolas", 11, "bold"),
                      fg=RED, bg=BG3, width=5).pack(side='left', padx=8, pady=4)
             tk.Label(row, text=value, font=FONT_SMALL, fg=WHITE,
                      bg=BG3).pack(side='left', padx=4)
 
-        # Análise por IA (primeira passagem logo após o scan)
-        profile = self._ai_analyzer.analyze(hw)
-        self._ai_profile = profile
-        self._render_ai_profile(profile)
+        # Análise por IA fora da thread principal para não congelar a interface.
+        threading.Thread(target=self._run_initial_ai_profile, args=(dict(hw),), daemon=True).start()
 
-        self._set_status(f"Hardware detectado â€” {hw.get('cpu_name','?')[:30]}", GREEN)
-        self._log("[âœ“] Scan de hardware concluÃ­do", "ok")
+        self._set_status(f"Hardware detectado — {hw.get('cpu_name','?')[:30]}", GREEN)
+        self._log("[✓] Scan de hardware concluído", "ok")
 
         # Construir um mapa lógico robusto de P/E uma vez por scan para CPUs híbridas.
         if hw.get('cpu_has_pe', False):
@@ -4046,6 +5153,15 @@ if ($state_disable_defender_notifs -ne -1) { $disable_defender_notifs = ($state_
         if self._ai_auto_refresh:
             self._start_ai_live_updates()
 
+    def _run_initial_ai_profile(self, hw_snapshot: dict):
+        try:
+            profile = self._ai_analyzer.analyze(hw_snapshot or {})
+        except:
+            profile = {'summary': 'Análise IA indisponível no momento.', 'recommendations': []}
+
+        self._ai_profile = profile
+        self.root.after(0, lambda p=profile: self._render_ai_profile(p))
+
     def _render_ai_profile(self, profile: dict):
         self._ai_text.configure(state='normal')
         self._ai_text.delete('1.0', 'end')
@@ -4056,31 +5172,33 @@ if ($state_disable_defender_notifs -ne -1) { $disable_defender_notifs = ($state_
             tier_tag = 'tier-high'
         elif tier == 'ENTRY-LEVEL':
             tier_tag = 'tier-low'
-        self._ai_text.insert('end', "TIER: ")
-        self._ai_text.insert('end', f"{tier}\n\n", tier_tag)
+        self._ai_text.insert('end', "PERFIL DETECTADO: ")
+        self._ai_text.insert('end', f"{tier}\n", tier_tag)
+        self._ai_text.insert('end', "RECOMENDACOES PRIORITARIAS\n\n", 'rec-detail-mid')
 
         recs = profile.get('recommendations', [])
         if recs:
-            for r in recs:
+            for i, r in enumerate(recs, start=1):
                 pri = str(r.get('priority', 'INFO'))
                 cat = str(r.get('category', 'GERAL'))
-                action = str(r.get('action', 'Sem recomendaÃ§Ã£o'))
+                action = str(r.get('action', 'Sem recomendação'))
+                detail = str(r.get('detail', '')).strip()
                 cat_u = cat.upper()
                 action_u = action.upper()
                 pri_u = pri.upper()
-                if pri_u.startswith('CRÃTICO') or pri_u.startswith('CRITICO'):
+                if pri_u.startswith('CRÍTICO') or pri_u.startswith('CRITICO'):
                     ptag = 'pri-critico'
                     dtag = 'rec-detail-bad'
                 elif pri_u.startswith('ALTO'):
                     ptag = 'pri-alto'
                     dtag = 'rec-detail-bad'
-                elif pri_u.startswith('MÃ‰DIO') or pri_u.startswith('MEDIO'):
+                elif pri_u.startswith('MÉDIO') or pri_u.startswith('MEDIO'):
                     ptag = 'pri-medio'
                     dtag = 'rec-detail-mid'
                 else:
                     # INFO nem sempre significa "bom": manter cor de aviso para termos de risco.
                     warn_info = (
-                        ('RAM' in cat_u and ('PRÃ“XIMA' in action_u or 'LIMITE' in action_u)) or
+                        ('RAM' in cat_u and ('PRÓXIMA' in action_u or 'LIMITE' in action_u)) or
                         ('INSUFICIENTE' in action_u) or
                         ('RISCO' in action_u)
                     )
@@ -4094,14 +5212,20 @@ if ($state_disable_defender_notifs -ne -1) { $disable_defender_notifs = ($state_
                 # Enriquecer recomendações de RAM com uso de memória em tempo real das métricas de execução.
                 if 'RAM' in cat_u:
                     ram_used_live = str(self._hw.get('ram_used', '') or '').strip()
-                    if ram_used_live and ram_used_live != 'psutil nÃ£o instalado':
-                        action = f"{action} | Uso real agora: {ram_used_live}"
+                    if ram_used_live and ram_used_live != 'psutil não instalado':
+                        if detail:
+                            detail = f"{detail} Leitura atual: {ram_used_live}."
+                        else:
+                            detail = f"Leitura atual: {ram_used_live}."
 
-                self._ai_text.insert('end', f"[{pri}] {cat}\n", ptag)
-                self._ai_text.insert('end', f"{action}\n\n", dtag)
+                self._ai_text.insert('end', f"{i:02d}. [{pri}] {cat}\n", ptag)
+                self._ai_text.insert('end', f"Acao: {action}\n", dtag)
+                if detail:
+                    self._ai_text.insert('end', f"Como fazer: {detail}\n", 'rec-detail-mid')
+                self._ai_text.insert('end', "\n")
         else:
-            self._ai_text.insert('end', "âœ“ Hardware bem configurado!\n"
-                                        "Nenhuma recomendaÃ§Ã£o crÃ­tica detectada.", 'pri-info')
+            self._ai_text.insert('end', "✓ Hardware bem configurado!\n"
+                                        "Nenhuma recomendação crítica detectada.", 'pri-info')
 
         self._ai_text.configure(state='disabled')
         self._ai_last_update_ts = time.time()
@@ -4113,16 +5237,16 @@ if ($state_disable_defender_notifs -ne -1) { $disable_defender_notifs = ($state_
 
         src = str(profile.get('analysis_source', 'local-rules')).strip().lower()
         if src == 'cloud-ai':
-            source_text = 'â— Online | Cloud AI'
+            source_text = '● Online | Cloud AI'
             source_color = GREEN
         elif src == 'local-ai':
-            source_text = 'â— Online | IA Local (sem key)'
+            source_text = '● Online | IA Local (sem key)'
             source_color = GREEN
         elif src == 'local-rules':
-            source_text = 'â— Ativa | IA Embutida (offline)'
+            source_text = '● Ativa | IA Embutida (offline)'
             source_color = GREEN
         else:
-            source_text = f"â— Estado desconhecido | {src or 'desconhecida'}"
+            source_text = f"● Estado desconhecido | {src or 'desconhecida'}"
             source_color = WHITE2
 
         self._ai_source_label.configure(text=source_text, fg=source_color)
@@ -4145,7 +5269,7 @@ if ($state_disable_defender_notifs -ne -1) { $disable_defender_notifs = ($state_
             if delta <= 1:
                 txt = 'Atualizado agora'
             else:
-                txt = f'Atualizado hÃ¡ {delta}s'
+                txt = f'Atualizado há {delta}s'
             self._ai_updated_label.configure(text=txt)
 
         self._ai_meta_job = self.root.after(1000, self._tick_ai_meta_time)
@@ -4191,10 +5315,10 @@ if ($state_disable_defender_notifs -ne -1) { $disable_defender_notifs = ($state_
         if isinstance(profile, dict) and profile:
             self._ai_profile = profile
             self._render_ai_profile(profile)
-            self._set_status('AnÃ¡lise de IA atualizada', GREEN)
+            self._set_status('Análise de IA atualizada', GREEN)
 
         if hasattr(self, '_btn_ai_refresh'):
-            self._btn_ai_refresh.configure(state='normal', text='â†» Atualizar IA')
+            self._btn_ai_refresh.configure(state='normal', text='ATUALIZAR ANALISE')
 
         self._ai_live_in_progress = False
         if self._ai_auto_refresh:
@@ -4205,13 +5329,13 @@ if ($state_disable_defender_notifs -ne -1) { $disable_defender_notifs = ($state_
             return
 
         if not self._hw:
-            self._set_status('FaÃ§a o scan de hardware antes de atualizar a IA', YELLOW)
+            self._set_status('Faça o scan de hardware antes de atualizar a IA', YELLOW)
             return
 
         if hasattr(self, '_btn_ai_refresh'):
-            self._btn_ai_refresh.configure(state='disabled', text='Atualizando...')
+            self._btn_ai_refresh.configure(state='disabled', text='ATUALIZANDO...')
 
-        self._set_status('Atualizando anÃ¡lise de IA manualmente...', YELLOW)
+        self._set_status('Atualizando análise de IA manualmente...', YELLOW)
         self._ai_live_in_progress = True
         threading.Thread(target=self._do_ai_live_update, daemon=True).start()
 
@@ -4551,11 +5675,11 @@ if ($state_disable_defender_notifs -ne -1) { $disable_defender_notifs = ($state_
                 dynamic['ram_free'] = f"{vm.available / (1024**3):.1f} GB livre"
 
             if not PSUTIL_OK and not dynamic.get('cpu_usage'):
-                dynamic['cpu_usage'] = 'psutil nÃ£o instalado'
+                dynamic['cpu_usage'] = 'psutil não instalado'
             if not PSUTIL_OK and not dynamic.get('ram_used'):
-                dynamic['ram_used'] = 'psutil nÃ£o instalado'
+                dynamic['ram_used'] = 'psutil não instalado'
             if not PSUTIL_OK and not dynamic.get('ram_free'):
-                dynamic['ram_free'] = 'psutil nÃ£o instalado'
+                dynamic['ram_free'] = 'psutil não instalado'
         except:
             pass
 
@@ -4685,7 +5809,7 @@ if ($state_disable_defender_notifs -ne -1) { $disable_defender_notifs = ($state_
             return 0.0
 
     def _estimate_input_lag_ms(self):
-        """Estimativa de input lag com precisão EXTREMA - padrão ouro para jogos competitivos"""
+        """Estimativa de latência de input com precisão extrema para jogos competitivos."""
         def _num(text, default=0.0):
             try:
                 m = re.search(r'(\d+(?:[\.,]\d+)?)', str(text))
@@ -4906,11 +6030,11 @@ if ($gamesTaskOn) { $score += 10 }
 
         self._input_lag_opt_running = True
         if self._input_lag_btn:
-            self._input_lag_btn.configure(state='disabled', text='â³  OTIMIZANDO INPUT LAG...')
+            self._input_lag_btn.configure(state='disabled', text='⏳  APLICANDO LATÊNCIA...')
         if self._input_lag_hint_label:
-            self._input_lag_hint_label.configure(text='Aplicando ajustes SEGUROS (100% reversÃ­veis)...')
+            self._input_lag_hint_label.configure(text='Aplicando ajustes SEGUROS (100% reversíveis)...')
 
-        self._set_status('Aplicando otimizaÃ§Ãµes de input lag (100% SEGURAS e reversÃ­veis)...', YELLOW)
+        self._set_status('Aplicando ajustes de latência (100% seguros e reversíveis)...', YELLOW)
         threading.Thread(target=self._do_inputlag_optimize, daemon=True).start()
 
     def _on_inputlag_revert_click(self):
@@ -4919,11 +6043,11 @@ if ($gamesTaskOn) { $score += 10 }
 
         self._input_lag_opt_running = True
         if self._input_lag_revert_btn:
-            self._input_lag_revert_btn.configure(state='disabled', text='â†¶  REVERTENDO...')
+            self._input_lag_revert_btn.configure(state='disabled', text='↶  REVERTENDO...')
         if self._input_lag_hint_label:
-            self._input_lag_hint_label.configure(text='Restaurando configuraÃ§Ãµes padrÃ£o do Windows...')
+            self._input_lag_hint_label.configure(text='Restaurando configurações padrão do Windows...')
 
-        self._set_status('Revertendo mudanÃ§as de input lag...', YELLOW)
+        self._set_status('Revertendo mudanças de latência...', YELLOW)
         threading.Thread(target=self._do_inputlag_revert, daemon=True).start()
 
     def _get_current_timer_resolution_ms(self):
@@ -4967,15 +6091,15 @@ if ($gamesTaskOn) { $score += 10 }
             return False
 
     def _do_inputlag_optimize(self):
-        """Otimização SEGURA de input lag - sem ajustes que possam quebrar o sistema"""
+        """Otimização segura de latência de input, sem ajustes que possam quebrar o sistema."""
         # Manter timer do agendador em 1ms enquanto o app estiver aberto para reduzir jitter de agendamento.
         self._set_timer_resolution_1ms(True)
 
         # SOMENTE SEGURO: ajustes focados em jogos, totalmente reversíveis e sem danificar o Windows
         steps = [
-            # â”€â”€â”€ POWER SETTINGS (Reversible via powercfg) â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+            # ─── POWER SETTINGS (Reversible via powercfg) ────────────────
             (
-                'Plano Ultimate Performance (se disponÃ­vel)',
+                'Plano Ultimate Performance (se disponível)',
                 '$u = (powercfg -list | Select-String -Pattern "Ultimate Performance").ToString(); '
                 'if ($u) { $guid = ($u -replace ".*:\\s*", "" -replace "\\s*\\(.*", "").Trim(); powercfg -setactive $guid } '
                 'else { powercfg -setactive SCHEME_MIN }'
@@ -5001,7 +6125,7 @@ if ($gamesTaskOn) { $score += 10 }
                 'powercfg /setactive SCHEME_CURRENT'
             ),
             
-            # â”€â”€â”€ USB & INPUT DEVICES (Safe, gaming-critical) â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+            # ─── USB & INPUT DEVICES (Safe, gaming-critical) ────────────
             (
                 'USB Polling 1000Hz (1ms latency)',
                 'Set-ItemProperty -Path "HKLM:\\SYSTEM\\CurrentControlSet\\Services\\usbhid\\Parameters" '
@@ -5014,14 +6138,14 @@ if ($gamesTaskOn) { $score += 10 }
                 'powercfg /setactive SCHEME_CURRENT'
             ),
             (
-                'Desativar aceleraÃ§Ã£o do mouse (raw input)',
+                'Desativar aceleração do mouse (raw input)',
                 'Set-ItemProperty -Path "HKCU:\\Control Panel\\Mouse" -Name "MouseSpeed" -Value "0" -Force; '
                 'Set-ItemProperty -Path "HKCU:\\Control Panel\\Mouse" -Name "MouseThreshold1" -Value "0" -Force; '
                 'Set-ItemProperty -Path "HKCU:\\Control Panel\\Mouse" -Name "MouseThreshold2" -Value "0" -Force; '
                 'Set-ItemProperty -Path "HKCU:\\Control Panel\\Mouse" -Name "MouseSensitivity" -Value "10" -Force'
             ),
             
-            # â”€â”€â”€ GAMING MODE & MULTIMEDIA (Safe, designed for gaming) â”€â”€â”€â”€
+            # ─── GAMING MODE & MULTIMEDIA (Safe, designed for gaming) ────
             (
                 'Game Mode ON e GameDVR OFF',
                 'Set-ItemProperty -Path "HKCU:\\Software\\Microsoft\\GameBar" -Name "AutoGameModeEnabled" -Type DWord -Value 1 -Force -ErrorAction SilentlyContinue; '
@@ -5030,7 +6154,7 @@ if ($gamesTaskOn) { $score += 10 }
                 'Set-ItemProperty -Path "HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows\\GameDVR" -Name "AllowGameDVR" -Type DWord -Value 0 -Force -ErrorAction SilentlyContinue'
             ),
             (
-                'Prioridade mÃ¡xima para multimedia',
+                'Prioridade máxima para multimedia',
                 'Set-ItemProperty -Path "HKLM:\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Multimedia\\SystemProfile" -Name "NetworkThrottlingIndex" -Type DWord -Value 0xffffffff -Force -ErrorAction SilentlyContinue; '
                 'Set-ItemProperty -Path "HKLM:\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Multimedia\\SystemProfile" -Name "SystemResponsiveness" -Type DWord -Value 0 -Force -ErrorAction SilentlyContinue'
             ),
@@ -5044,7 +6168,7 @@ if ($gamesTaskOn) { $score += 10 }
                 'Set-ItemProperty -Path $p -Name "SFIO Priority" -Value "High" -Force'
             ),
             
-            # â”€â”€â”€ NETWORK (Safe, reversible gaming tweaks) â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+            # ─── NETWORK (Safe, reversible gaming tweaks) ────────────────
             (
                 'TCP Nagle OFF (TcpAckFrequency=1)',
                 '$ifs = Get-ChildItem "HKLM:\\SYSTEM\\CurrentControlSet\\Services\\Tcpip\\Parameters\\Interfaces" -ErrorAction SilentlyContinue; '
@@ -5067,14 +6191,14 @@ if ($gamesTaskOn) { $score += 10 }
                 'Set-ItemProperty -Path "HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Power\\PowerThrottling" -Name "PowerThrottlingOff" -Type DWord -Value 1 -Force'
             ),
             (
-                'Prioridade HIGH para jogo/emulador em execuÃ§Ã£o',
+                'Prioridade HIGH para jogo/emulador em execução',
                 '$targets = @("HD-Player","AppPlayer","AndroidEmulatorEn","dnplayer","NemuPlayer","aow_exe","VALORANT-Win64-Shipping","valorant"); '
                 'Get-Process -ErrorAction SilentlyContinue | Where-Object { $targets -contains $_.ProcessName } | ForEach-Object { '
                 '  try { $_.PriorityClass = "High" } catch {} '
                 '}'
             ),
             
-            # â”€â”€â”€ UI TWEAKS (Safe, visual only) â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+            # ─── UI TWEAKS (Safe, visual only) ────────────────────────────
             (
                 'Menu delays = 0ms',
                 'Set-ItemProperty -Path "HKCU:\\Control Panel\\Desktop" -Name "MenuShowDelay" -Type DWord -Value 0 -Force; '
@@ -5099,64 +6223,64 @@ if ($gamesTaskOn) { $score += 10 }
         tweak_state = self._get_inputlag_tweak_state(force_refresh=True)
 
         if self._input_lag_btn:
-            self._input_lag_btn.configure(state='normal', text='ðŸŽ¯  OTIMIZAR INPUT LAG')
+            self._input_lag_btn.configure(state='normal', text='🎯  APLICAR LATÊNCIA')
 
-        # Forçar atualização da medição APÓS aplicar todos os ajustes
+        # Force measurement update AFTER all tweaks are applied
         lag_ms_after, telem = self._estimate_input_lag_ms()
         
-        # Registrar os resultados de forma completa
+        # Log the results comprehensively
         success_rate = (ok_count / total_steps * 100) if total_steps > 0 else 0
         
         if ok_count == total_steps:
-            msg = f'âœ“ OTIMIZAÃ‡ÃƒO COMPLETA! Input lag: {lag_ms_after:.2f}ms (100% SEGURO - clique REVERTER para desfazer)'
+            msg = f'✓ OTIMIZAÇÃO COMPLETA! Latência de input: {lag_ms_after:.2f}ms (100% SEGURO - clique REVERTER para desfazer)'
             if self._input_lag_hint_label:
-                self._input_lag_hint_label.configure(text='âœ“ 100% SEGURO! Clique REVERTER se precisar desfazer. Reinicie para mÃ¡ximo efeito (opcional).')
+                self._input_lag_hint_label.configure(text='✓ 100% SEGURO! Clique REVERTER se precisar desfazer. Reinicie para máximo efeito (opcional).')
             self._set_status(msg, GREEN)
-            self._log('[âœ“âœ“âœ“] OTIMIZAÃ‡ÃƒO COMPLETA - MUDANÃ‡AS 100% SEGURAS E REVERSÃVEIS', 'ok')
-            self._log(f'[âœ“] Input lag final: {lag_ms_after:.2f}ms', 'ok')
-            self._log(f"[âœ“] CFG Score: {float(tweak_state.get('score', 0.0)):.0f}%", 'ok')
-            self._log(f'[âœ“] Windows nÃ£o sofreu dano - clique REVERTER para desfazer tudo', 'ok')
+            self._log('[✓✓✓] OTIMIZAÇÃO COMPLETA - MUDANÇAS 100% SEGURAS E REVERSÍVEIS', 'ok')
+            self._log(f'[✓] Latência final de input: {lag_ms_after:.2f}ms', 'ok')
+            self._log(f"[✓] CFG Score: {float(tweak_state.get('score', 0.0)):.0f}%", 'ok')
+            self._log(f'[✓] Windows não sofreu dano - clique REVERTER para desfazer tudo', 'ok')
         elif ok_count >= total_steps * 0.8:  # 80%+ success
-            msg = f'âœ“ OTIMIZAÃ‡ÃƒO {success_rate:.0f}% COMPLETA! Input lag: {lag_ms_after:.2f}ms (100% SEGURO)'
+            msg = f'✓ OTIMIZAÇÃO {success_rate:.0f}% COMPLETA! Latência de input: {lag_ms_after:.2f}ms (100% SEGURO)'
             if self._input_lag_hint_label:
-                self._input_lag_hint_label.configure(text=f'{ok_count}/{total_steps} tweaks aplicados. Clique REVERTER para desfazer.')
+                self._input_lag_hint_label.configure(text=f'{ok_count}/{total_steps} ajustes aplicados. Clique REVERTER para desfazer.')
             self._set_status(msg, GREEN)
-            self._log(f'[âœ“âœ“] OtimizaÃ§Ã£o {success_rate:.0f}% bem-sucedida ({ok_count}/{total_steps} tweaks)', 'ok')
-            self._log(f'[âœ“] Input lag: {lag_ms_after:.2f}ms', 'ok')
+            self._log(f'[✓✓] Otimização {success_rate:.0f}% bem-sucedida ({ok_count}/{total_steps} ajustes)', 'ok')
+            self._log(f'[✓] Latência de input: {lag_ms_after:.2f}ms', 'ok')
         elif ok_count >= total_steps * 0.6:  # 60%+ success
-            msg = f'âœ“ Aplicados {ok_count}/{total_steps} tweaks. Input lag: {lag_ms_after:.2f}ms (100% SEGURO)'
+            msg = f'✓ Aplicados {ok_count}/{total_steps} ajustes. Latência de input: {lag_ms_after:.2f}ms (100% SEGURO)'
             if self._input_lag_hint_label:
                 self._input_lag_hint_label.configure(text=f'Parcial {success_rate:.0f}%. Execute como ADMIN para 100%. Clique REVERTER para desfazer.')
             self._set_status(msg, YELLOW)
-            self._log(f'[~] OtimizaÃ§Ã£o parcial ({success_rate:.0f}%) - {ok_count}/{total_steps} tweaks', 'warn')
+            self._log(f'[~] Otimização parcial ({success_rate:.0f}%) - {ok_count}/{total_steps} ajustes', 'warn')
         else:
-            msg = f'âš  Apenas {ok_count}/{total_steps} tweaks. Execute como Administrator para 100%'
+            msg = f'⚠ Apenas {ok_count}/{total_steps} ajustes. Execute como ADMIN para 100%'
             if self._input_lag_hint_label:
-                self._input_lag_hint_label.configure(text='Poucas permissÃµes. Execute como ADMIN (clique direito -> Executar como administrador)')
+                self._input_lag_hint_label.configure(text='Poucas permissões. Execute como ADMIN (clique direito -> Executar como administrador)')
             self._set_status(msg, RED2)
-            self._log(f'[!] NecessÃ¡rio rodar como Administrator para aplicar tweaks completos', 'error')
+            self._log(f'[!] Necessário rodar como ADMIN para aplicar ajustes completos', 'error')
 
-        # Sempre mostrar avisos, se houver
+        # Always show warnings if any
         if warnings:
             for w in warnings[:5]:
                 self._log(f'[!] {w}', 'warn')
 
-        # Forçar atualização da interface várias vezes para garantir a exibição
+        # Force UI update multiple times to ensure display
         self._update_input_lag_card()
         self.root.after(300, self._update_input_lag_card)
         self.root.after(800, self._update_input_lag_card)
 
     def _do_inputlag_revert(self):
-        """Reverte todas as otimizações de input lag para os padrões do Windows"""
+        """Reverte todas as otimizações de latência de input para o padrão do Windows."""
         
         revert_steps = [
-            # Restaurar as configurações padrão de energia
+            # Restore default power settings
             (
-                'Restaurar plano de energia padrÃ£o',
+                'Restaurar plano de energia padrão',
                 'powercfg -setactive SCHEME_BALANCED'
             ),
             (
-                'Restaurar CPU throttling padrÃ£o',
+                'Restaurar CPU throttling padrão',
                 'powercfg /setacvalueindex SCHEME_CURRENT SUB_PROCESSOR PROCTHROTTLEMIN 5; '
                 'powercfg /setacvalueindex SCHEME_CURRENT SUB_PROCESSOR PROCTHROTTLEMAX 100; '
                 'powercfg /setdcvalueindex SCHEME_CURRENT SUB_PROCESSOR PROCTHROTTLEMIN 5; '
@@ -5164,19 +6288,19 @@ if ($gamesTaskOn) { $score += 10 }
                 'powercfg /setactive SCHEME_CURRENT'
             ),
             (
-                'Restaurar C-States padrÃ£o',
+                'Restaurar C-States padrão',
                 'powercfg /setacvalueindex SCHEME_CURRENT SUB_PROCESSOR CSTATE 1; '
                 'powercfg /setdcvalueindex SCHEME_CURRENT SUB_PROCESSOR CSTATE 1; '
                 'powercfg /setactive SCHEME_CURRENT'
             ),
             (
-                'Restaurar Core Parking padrÃ£o',
+                'Restaurar Core Parking padrão',
                 'powercfg /setacvalueindex SCHEME_CURRENT SUB_PROCESSOR CPMINCORES 0; '
                 'powercfg /setdcvalueindex SCHEME_CURRENT SUB_PROCESSOR CPMINCORES 0; '
                 'powercfg /setactive SCHEME_CURRENT'
             ),
             (
-                'USB Polling Rate padrÃ£o',
+                'USB Polling Rate padrão',
                 'Remove-ItemProperty -Path "HKLM:\\SYSTEM\\CurrentControlSet\\Services\\usbhid\\Parameters" '
                 '-Name "PollInterval" -Force -ErrorAction SilentlyContinue'
             ),
@@ -5187,22 +6311,22 @@ if ($gamesTaskOn) { $score += 10 }
                 'powercfg /setactive SCHEME_CURRENT'
             ),
             (
-                'Restaurar aceleraÃ§Ã£o do mouse padrÃ£o',
+                'Restaurar aceleração do mouse padrão',
                 'Set-ItemProperty -Path "HKCU:\\Control Panel\\Mouse" -Name "MouseSpeed" -Value "1" -Force; '
                 'Set-ItemProperty -Path "HKCU:\\Control Panel\\Mouse" -Name "MouseThreshold1" -Value "6" -Force; '
                 'Set-ItemProperty -Path "HKCU:\\Control Panel\\Mouse" -Name "MouseThreshold2" -Value "10" -Force'
             ),
             (
-                'Restaurar GameDVR padrÃ£o',
+                'Restaurar GameDVR padrão',
                 'Set-ItemProperty -Path "HKCU:\\System\\GameConfigStore" -Name "GameDVR_Enabled" -Type DWord -Value 1 -Force -ErrorAction SilentlyContinue; '
                 'Set-ItemProperty -Path "HKCU:\\Software\\Microsoft\\GameBar" -Name "AllowAutoGameMode" -Type DWord -Value 0 -Force -ErrorAction SilentlyContinue'
             ),
             (
-                'Restaurar Multimedia padrÃ£o',
+                'Restaurar Multimedia padrão',
                 'Set-ItemProperty -Path "HKLM:\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Multimedia\\SystemProfile" -Name "SystemResponsiveness" -Type DWord -Value 20 -Force -ErrorAction SilentlyContinue'
             ),
             (
-                'Restaurar TCP/NIC padrÃ£o',
+                'Restaurar TCP/NIC padrão',
                 '$ifs = Get-ChildItem "HKLM:\\SYSTEM\\CurrentControlSet\\Services\\Tcpip\\Parameters\\Interfaces" -ErrorAction SilentlyContinue; '
                 'foreach ($i in $ifs) { '
                 '  Remove-ItemProperty -Path $i.PSPath -Name "TCPNoDelay" -Force -ErrorAction SilentlyContinue; '
@@ -5210,7 +6334,7 @@ if ($gamesTaskOn) { $score += 10 }
                 '}'
             ),
             (
-                'Restaurar Menu Delays padrÃ£o',
+                'Restaurar Menu Delays padrão',
                 'Set-ItemProperty -Path "HKCU:\\Control Panel\\Desktop" -Name "MenuShowDelay" -Type DWord -Value 400 -Force'
             ),
         ]
@@ -5232,30 +6356,30 @@ if ($gamesTaskOn) { $score += 10 }
         tweak_state = self._get_inputlag_tweak_state(force_refresh=True)
 
         if self._input_lag_revert_btn:
-            self._input_lag_revert_btn.configure(state='normal', text='â†¶  REVERTER MUDANÃ‡AS')
+            self._input_lag_revert_btn.configure(state='normal', text='↶  REVERTER MUDANÇAS')
 
         success_rate = (ok_count / total_steps * 100) if total_steps > 0 else 0
 
         if ok_count == total_steps:
-            msg = f'âœ“ MudanÃ§as REVERTIDAS com sucesso! {ok_count}/{total_steps} configuraÃ§Ãµes restauradas'
+            msg = f'✓ Mudanças REVERTIDAS com sucesso! {ok_count}/{total_steps} configurações restauradas'
             if self._input_lag_hint_label:
-                self._input_lag_hint_label.configure(text='Windows restaurado ao padrÃ£o. Reinicie para efeito completo.')
+                self._input_lag_hint_label.configure(text='Windows restaurado ao padrão. Reinicie para efeito completo.')
             self._set_status(msg, GREEN)
-            self._log('[âœ“] Todas as mudanÃ§as foram revertidas com sucesso', 'ok')
-            self._log(f"[âœ“] CFG Score pÃ³s-revert: {float(tweak_state.get('score', 0.0)):.0f}%", 'ok')
-            self._log('[âœ“] Sistema retornou Ã s configuraÃ§Ãµes padrÃ£o do Windows', 'ok')
+            self._log('[✓] Todas as mudanças foram revertidas com sucesso', 'ok')
+            self._log(f"[✓] CFG Score pós-revert: {float(tweak_state.get('score', 0.0)):.0f}%", 'ok')
+            self._log('[✓] Sistema retornou às configurações padrão do Windows', 'ok')
         elif ok_count > total_steps * 0.7:
-            msg = f'âœ“ Revertidas {success_rate:.0f}% das mudanÃ§as ({ok_count}/{total_steps})'
+            msg = f'✓ Revertidas {success_rate:.0f}% das mudanças ({ok_count}/{total_steps})'
             if self._input_lag_hint_label:
-                self._input_lag_hint_label.configure(text=f'{ok_count}/{total_steps} configuraÃ§Ãµes restauradas')
+                self._input_lag_hint_label.configure(text=f'{ok_count}/{total_steps} configurações restauradas')
             self._set_status(msg, YELLOW)
             self._log(f'[~] Revertidas parcialmente ({success_rate:.0f}%)', 'warn')
         else:
-            msg = f'âš  Apenas {ok_count}/{total_steps} configuraÃ§Ãµes revertidas'
+            msg = f'⚠ Apenas {ok_count}/{total_steps} configurações revertidas'
             if self._input_lag_hint_label:
-                self._input_lag_hint_label.configure(text='Poucas permissÃµes. Execute como ADMIN para revert completo.')
+                self._input_lag_hint_label.configure(text='Poucas permissões. Execute como ADMIN para revert completo.')
             self._set_status(msg, RED2)
-            self._log('[!] Revert parcial - necessÃ¡rio Admin para 100%', 'warn')
+            self._log('[!] Revert parcial - necessário Admin para 100%', 'warn')
 
         if warnings:
             for w in warnings[:3]:
@@ -5299,11 +6423,6 @@ if ($gamesTaskOn) { $score += 10 }
         try:
             r = subprocess.run(
                 ['powershell', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', script],
-                (
-                    'Restaurar Power Throttling padrÃ£o',
-                    'Remove-ItemProperty -Path "HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Power\\PowerThrottling" '
-                    '-Name "PowerThrottlingOff" -Force -ErrorAction SilentlyContinue'
-                ),
                 capture_output=True,
                 text=True,
                 timeout=timeout
@@ -5333,17 +6452,17 @@ if ($gamesTaskOn) { $score += 10 }
 
         self._boot_opt_running = True
         if self._boot_opt_btn:
-            self._boot_opt_btn.configure(state='disabled', text='â³  OTIMIZANDO BOOT...')
+            self._boot_opt_btn.configure(state='disabled', text='⏳  APLICANDO BOOT...')
         if self._boot_opt_hint_label:
-            self._boot_opt_hint_label.configure(text='Aplicando ajustes de inicializaÃ§Ã£o...')
+            self._boot_opt_hint_label.configure(text='Aplicando ajustes de inicialização...')
 
-        self._set_status('Aplicando otimizaÃ§Ãµes de boot do Windows...', YELLOW)
+        self._set_status('Aplicando ajustes de boot do Windows...', YELLOW)
         threading.Thread(target=self._do_boot_optimize, daemon=True).start()
 
     def _do_boot_optimize(self):
         steps = [
             (
-                'Ativar hibernaÃ§Ã£o para Fast Startup',
+                'Ativar hibernação para Fast Startup',
                 'powercfg /hibernate on'
             ),
             (
@@ -5377,13 +6496,13 @@ if ($gamesTaskOn) { $score += 10 }
         self._boot_opt_running = False
 
         if self._boot_opt_btn:
-            self._boot_opt_btn.configure(state='normal', text='ðŸš€  OTIMIZAR BOOT')
+            self._boot_opt_btn.configure(state='normal', text='🚀  APLICAR BOOT')
 
         if ok_count == total_steps:
             if self._boot_opt_hint_label:
                 self._boot_opt_hint_label.configure(text='Boot otimizado com sucesso.\nReinicie para efeito completo.')
             self._set_status('Boot otimizado com sucesso', GREEN)
-            self._log('[âœ“] OtimizaÃ§Ã£o de boot concluÃ­da com sucesso', 'ok')
+            self._log('[✓] Otimização de boot concluída com sucesso', 'ok')
         elif ok_count > 0:
             if self._boot_opt_hint_label:
                 self._boot_opt_hint_label.configure(text='Boot parcialmente otimizado.\nExecute como Admin para completar.')
@@ -5393,12 +6512,12 @@ if ($gamesTaskOn) { $score += 10 }
                 self._log(f"[AVISO] {w}", 'warn')
         else:
             if self._boot_opt_hint_label:
-                self._boot_opt_hint_label.configure(text='NÃ£o foi possÃ­vel aplicar.\nExecute como Admin.')
-            self._set_status('Falha ao otimizar boot', RED2)
-            self._log('[ERRO] Falha na otimizaÃ§Ã£o de boot (sem permissÃµes ou polÃ­tica do sistema)', 'error')
+                self._boot_opt_hint_label.configure(text='Não foi possível aplicar.\nExecute como Admin.')
+            self._set_status('Falha ao aplicar boot', RED2)
+            self._log('[ERRO] Falha na otimização de boot (sem permissões ou política do sistema)', 'error')
 
     def _get_ram_snapshot(self):
-        """Obtém um snapshot de RAM com total/usado/disponível/percentual usando uma fonte consistente."""
+        """Get RAM snapshot with total/used/available/percent using one consistent source."""
         try:
             win_live = self._get_live_windows_metrics()
             if isinstance(win_live, dict):
@@ -5463,13 +6582,13 @@ if ($gamesTaskOn) { $score += 10 }
 
         self._ram_relief_running = True
         if self._ram_relief_btn:
-            self._ram_relief_btn.configure(state='disabled', text='â³  AJUSTANDO MEMÃ“RIA...')
+            self._ram_relief_btn.configure(state='disabled', text='⏳  AJUSTANDO MEMÓRIA...')
         if self._ram_relief_hint_label:
             self._ram_relief_hint_label.configure(text='Aplicando ajuste seguro no sistema...')
 
         self._start_ram_relief_button_animation()
 
-        self._set_status('Aplicando alÃ­vio de RAM sem fechar aplicativos...', YELLOW)
+        self._set_status('Aplicando alívio de RAM sem fechar aplicativos...', YELLOW)
         threading.Thread(target=self._do_ram_relief, daemon=True).start()
 
     def _start_ram_relief_button_animation(self):
@@ -5491,7 +6610,7 @@ if ($gamesTaskOn) { $score += 10 }
 
         dots = '.' * ((self._ram_relief_anim_phase % 3) + 1)
         pulse_bg = YELLOW if (self._ram_relief_anim_phase % 2 == 0) else '#ffd45c'
-        self._ram_relief_btn.configure(text=f'â³  AJUSTANDO MEMÃ“RIA{dots}', bg=pulse_bg)
+        self._ram_relief_btn.configure(text=f'⏳  AJUSTANDO MEMÓRIA{dots}', bg=pulse_bg)
         self._ram_relief_anim_phase += 1
         self._ram_relief_anim_job = self.root.after(260, self._tick_ram_relief_button_animation)
 
@@ -5512,14 +6631,14 @@ if ($gamesTaskOn) { $score += 10 }
 
         if self._ram_relief_cooldown_left <= 0:
             if self._ram_relief_btn:
-                self._ram_relief_btn.configure(state='normal', text='ðŸ§   LIBERAR RAM AGORA', bg=YELLOW)
+                self._ram_relief_btn.configure(state='normal', text='🧠  LIBERAR RAM AGORA', bg=YELLOW)
             self._ram_relief_cooldown_job = None
             return
 
         if self._ram_relief_btn:
             self._ram_relief_btn.configure(
                 state='disabled',
-                text=f'ðŸ•’  AGUARDE {self._ram_relief_cooldown_left}s',
+                text=f'🕒  AGUARDE {self._ram_relief_cooldown_left}s',
                 bg='#d6a81f'
             )
         self._ram_relief_cooldown_left -= 1
@@ -5531,7 +6650,7 @@ if ($gamesTaskOn) { $score += 10 }
         checked = 0
 
         try:
-            # Coleta de lixo do proprio app.
+            # Coleta de lixo do próprio app.
             gc.collect()
 
             # Tenta liberar working set de processos sem encerrar nada.
@@ -5555,7 +6674,7 @@ if ($gamesTaskOn) { $score += 10 }
             self.root.after(0, lambda err=e: self._finish_ram_relief(0, 0, 0, str(err)))
             return
 
-        # Reamostrar algumas vezes porque o Windows pode aplicar a limpeza de memória de forma assíncrona.
+        # Re-sample a few times because Windows can apply memory trimming asynchronously.
         best_available = int(before.get('available', 0) or 0)
         best_used = int(before.get('used', 0) or 0)
         best_pct = float(before.get('percent', 0.0) or 0.0)
@@ -5596,13 +6715,13 @@ if ($gamesTaskOn) { $score += 10 }
         self._stop_ram_relief_button_animation()
 
         if self._ram_relief_btn and self._ram_relief_cooldown_left <= 0:
-            self._ram_relief_btn.configure(state='normal', text='ðŸ§   LIBERAR RAM AGORA', bg=YELLOW)
+            self._ram_relief_btn.configure(state='normal', text='🧠  LIBERAR RAM AGORA', bg=YELLOW)
 
         if err:
             if self._ram_relief_hint_label:
                 self._ram_relief_hint_label.configure(text='Falha no ajuste. Tente novamente como Admin.')
             self._set_status('Falha ao aplicar ajuste de RAM', RED2)
-            self._log(f"[ERRO] AlÃ­vio de RAM falhou: {err}", 'error')
+            self._log(f"[ERRO] Alívio de RAM falhou: {err}", 'error')
             return
 
         freed_mb = freed_bytes / (1024.0 * 1024.0)
@@ -5625,48 +6744,56 @@ if ($gamesTaskOn) { $score += 10 }
         if self._ram_relief_hint_label:
             if freed_mb >= 1 or drop_pct >= 1:
                 self._ram_relief_hint_label.configure(
-                    text=f"Uso {before_txt} â†’ {after_txt} | ~{freed_mb:.0f} MB liberados."
+                    text=f"Uso {before_txt} → {after_txt} | ~{freed_mb:.0f} MB liberados."
                 )
             else:
-                self._ram_relief_hint_label.configure(text='Ajuste concluÃ­do. MemÃ³ria jÃ¡ estava estÃ¡vel.')
+                self._ram_relief_hint_label.configure(text='Ajuste concluído. Memória já estava estável.')
 
-        self._set_status('AlÃ­vio de RAM concluÃ­do sem fechar apps', GREEN)
+        self._set_status('Alívio de RAM concluído sem fechar apps', GREEN)
         self._log(
-            f"[âœ“] AlÃ­vio de RAM concluÃ­do: uso {before_txt} -> {after_txt} (-{pct_drop_txt}) | ~{freed_mb:.0f} MB liberados | processos ajustados: {trimmed}/{checked}",
+            f"[✓] Alívio de RAM concluído: uso {before_txt} -> {after_txt} (-{pct_drop_txt}) | ~{freed_mb:.0f} MB liberados | processos ajustados: {trimmed}/{checked}",
             'ok'
         )
 
         self._start_ram_relief_cooldown(6)
 
-        # Atualiza metricas de RAM logo apos o ajuste.
+        # Atualiza métricas de RAM logo após o ajuste.
         self._run_live_hw_update()
 
-    # â”€â”€ Optimize â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+    # ── Optimize ─────────────────────────────────────────────────────────────
     def _start_optimize(self):
         if self._running:
-            messagebox.showwarning("Em execuÃ§Ã£o", "OtimizaÃ§Ã£o jÃ¡ em andamento!")
+            messagebox.showwarning("Em execução", "Otimização já em andamento!")
             return
 
         if self._opt_revert_running:
-            messagebox.showwarning("Aguarde", "Uma reversÃ£o estÃ¡ em andamento.")
+            messagebox.showwarning("Aguarde", "Uma reversão está em andamento.")
             return
 
         if not is_admin():
             messagebox.showerror(
-                "Administrador necessÃ¡rio",
-                "Para aplicar otimizaÃ§Ãµes permanentes, execute o app como Administrador."
+                "Administrador necessário",
+                "Para aplicar otimizações permanentes, execute o app como Administrador."
             )
             return
 
-            # Coletar opções dos módulos seguros
+        # Collect options from safe modules
         opts = {k: v.get() for k, v in self._opt_vars.items()}
 
-            # Alertar sobre opções legadas perigosas
+        if not any(bool(v) for v in opts.values()):
+            messagebox.showwarning(
+                "Nenhuma opção selecionada",
+                "Marque pelo menos um módulo para aplicar.\n\n"
+                "Se você quer apenas remover os apps inúteis, marque a opção 'Remover apps inúteis e componentes da Microsoft'."
+            )
+            return
+
+        # Warn for legacy dangerous options
         if opts.get('disable_defender'):
             ans = messagebox.askyesno(
-                "âš  ATENÃ‡ÃƒO â€” Desativar Defender",
-                "VocÃª marcou para DESATIVAR o Windows Defender.\n\n"
-                "Isso aumenta o risco de vÃ­rus e malware.\n"
+                "⚠ ATENÇÃO — Desativar Defender",
+                "Você marcou para DESATIVAR o Windows Defender.\n\n"
+                "Isso aumenta o risco de vírus e malware.\n"
                 "Recomendamos manter ativo.\n\n"
                 "Tem certeza que deseja desativar o Defender?"
             )
@@ -5675,21 +6802,21 @@ if ($gamesTaskOn) { $score += 10 }
 
         if opts.get('disable_wu'):
             ans = messagebox.askyesno(
-                "âš  ATENÃ‡ÃƒO â€” Desativar Windows Update",
+                "⚠ ATENÇÃO — Desativar Windows Update",
                 "Desativar o Windows Update significa que seu\n"
-                "sistema nÃ£o receberÃ¡ patches de seguranÃ§a.\n\n"
+                "sistema não receberá patches de segurança.\n\n"
                 "Confirma?"
             )
             if not ans:
                 opts['disable_wu'] = False
 
         self._running = True
-        self._opt_btn.configure(state='disabled', text="â³  OTIMIZANDO...", bg=GRAY)
+        self._opt_btn.configure(state='disabled', text="⏳  APLICANDO...", bg=GRAY)
         if self._opt_revert_btn:
-            self._opt_revert_btn.configure(state='disabled', text='â³  AGUARDE...')
-        self._btn_optimize.configure(state='disabled', text="â³  OTIMIZANDO...")
+            self._opt_revert_btn.configure(state='disabled', text='⏳  AGUARDE...')
+        self._btn_optimize.configure(state='disabled', text="⏳  APLICANDO...")
         self._show_page('log')
-        self._set_status("Otimizando em modo MÃXIMO SEGURO...", RED)
+        self._set_status("Aplicando módulos marcados...", RED)
 
         threading.Thread(target=self._do_optimize, args=(opts,), daemon=True).start()
 
@@ -5699,19 +6826,19 @@ if ($gamesTaskOn) { $score += 10 }
         self.root.after(0, lambda: self._prog_pct.configure(text=f"{pct}%"))
         if pct < 30:
             self.root.after(0, lambda: self._prog_label.configure(
-                text="âš¡ Configurando energia e CPU para mÃ¡ximo desempenho..."))
+                text="⚡ Configurando energia e CPU para máximo desempenho..."))
         elif pct < 60:
             self.root.after(0, lambda: self._prog_label.configure(
-                text="ðŸŽ® Ajustando GPU, input e perfil de jogos..."))
+                text="🎮 Ajustando GPU, input e perfil de jogos..."))
         elif pct < 85:
             self.root.after(0, lambda: self._prog_label.configure(
-                text="ðŸŒ Otimizando rede, disco e memÃ³ria..."))
+                text="🌐 Aplicando rede, disco e memória..."))
         elif pct < 100:
             self.root.after(0, lambda: self._prog_label.configure(
-                text="ðŸ”’ Finalizando ajustes seguros de estabilidade..."))
+                text="🔒 Finalizando ajustes seguros de estabilidade..."))
         else:
             self.root.after(0, lambda: self._prog_label.configure(
-                text="âœ… ConcluÃ­do! Reinicie o PC."))
+                text="✅ Concluído! Reinicie o PC."))
 
     def _do_optimize(self, opts: dict):
         try:
@@ -5728,23 +6855,23 @@ if ($gamesTaskOn) { $score += 10 }
 
     def _optimize_done(self):
         self._running = False
-        self._opt_btn.configure(state='normal', text="âš¡  OTIMIZAR NOVAMENTE", bg=RED)
+        self._opt_btn.configure(state='normal', text="⚡  APLICAR MARCADOS", bg=RED)
         if self._opt_revert_btn:
-            self._opt_revert_btn.configure(state='normal', text='â†¶  REVERTER OTIMIZAÃ‡Ã•ES GLOBAIS')
-        self._btn_optimize.configure(state='normal', text="âš¡  OTIMIZAR AGORA")
+            self._opt_revert_btn.configure(state='normal', text='↶  REVERTER OTIMIZAÇÕES GLOBAIS')
+        self._btn_optimize.configure(state='normal', text="⚡  APLICAR MARCADOS")
         self._refresh_opt_modules_status_async()
         self._start_optimize_hero_animation()
-        self._set_status("OtimizaÃ§Ã£o segura concluÃ­da! Reinicie o PC.", GREEN)
+        self._set_status("Aplicação dos módulos concluída! Reinicie o PC.", GREEN)
         messagebox.showinfo(
-            "âœ… APEX OPTIMIZER â€” ConcluÃ­do!",
-            "OtimizaÃ§Ã£o mÃ¡xima segura finalizada!\n\n"
-            "Para aplicar TODAS as mudanÃ§as, reinicie o computador.\n\n"
+            "✅ APPEX OPTIMIZER — Concluído!",
+            "Módulos marcados aplicados com sucesso!\n\n"
+            "Para aplicar TODAS as mudanças, reinicie o computador.\n\n"
             "Aumento de FPS esperado: 15-40% dependendo do hardware e jogos."
         )
 
     def _on_revert_optimize_click(self):
         if self._running:
-            messagebox.showwarning("Em execuÃ§Ã£o", "Aguarde a otimizaÃ§Ã£o terminar antes de reverter.")
+            messagebox.showwarning("Em execução", "Aguarde a otimização terminar antes de reverter.")
             return
 
         if self._opt_revert_running:
@@ -5752,14 +6879,14 @@ if ($gamesTaskOn) { $score += 10 }
 
         if not is_admin():
             messagebox.showerror(
-                "Administrador necessÃ¡rio",
-                "Para reverter otimizaÃ§Ãµes permanentes, execute o app como Administrador."
+                "Administrador necessário",
+                "Para reverter otimizações permanentes, execute o app como Administrador."
             )
             return
 
         ans = messagebox.askyesno(
-            "Reverter otimizaÃ§Ãµes",
-            "Isso vai restaurar configuraÃ§Ãµes principais para padrÃ£o seguro do Windows.\n\n"
+            "Reverter otimizações",
+            "Isso vai restaurar configurações principais para padrão seguro do Windows.\n\n"
             "Deseja continuar?"
         )
         if not ans:
@@ -5767,11 +6894,11 @@ if ($gamesTaskOn) { $score += 10 }
 
         self._opt_revert_running = True
         if self._opt_revert_btn:
-            self._opt_revert_btn.configure(state='disabled', text='â³  REVERTENDO...')
-        self._opt_btn.configure(state='disabled', text='â³  AGUARDE...', bg=GRAY)
-        self._btn_optimize.configure(state='disabled', text='â³  REVERTENDO...')
+            self._opt_revert_btn.configure(state='disabled', text='⏳  REVERTENDO...')
+        self._opt_btn.configure(state='disabled', text='⏳  AGUARDE...', bg=GRAY)
+        self._btn_optimize.configure(state='disabled', text='⏳  REVERTENDO...')
         self._show_page('log')
-        self._set_status('Revertendo otimizaÃ§Ãµes globais...', YELLOW)
+        self._set_status('Revertendo otimizações globais...', YELLOW)
 
         threading.Thread(target=self._do_revert_optimize, daemon=True).start()
 
@@ -5786,42 +6913,45 @@ if ($gamesTaskOn) { $score += 10 }
             optimizer.revert_full()
         except Exception as e:
             ok = False
-            self._log(f"[ERRO FATAL] ReversÃ£o: {str(e)}", 'error')
+            self._log(f"[ERRO FATAL] Reversão: {str(e)}", 'error')
 
         self.root.after(0, lambda: self._finish_revert_optimize(ok))
 
     def _finish_revert_optimize(self, ok):
         self._opt_revert_running = False
-        self._opt_btn.configure(state='normal', text='âš¡  OTIMIZAR NOVAMENTE', bg=RED)
+        self._opt_btn.configure(state='normal', text='⚡  APLICAR MARCADOS', bg=RED)
         if self._opt_revert_btn:
-            self._opt_revert_btn.configure(state='normal', text='â†¶  REVERTER OTIMIZAÃ‡Ã•ES GLOBAIS')
-        self._btn_optimize.configure(state='normal', text='âš¡  OTIMIZAR AGORA')
+            self._opt_revert_btn.configure(state='normal', text='↶  REVERTER OTIMIZAÇÕES GLOBAIS')
+        self._btn_optimize.configure(state='normal', text='⚡  APLICAR MARCADOS')
         self._refresh_opt_modules_status_async()
 
         if ok:
-            self._set_status('ReversÃ£o concluÃ­da. Reinicie o PC para aplicar tudo.', GREEN)
+            self._set_status('Reversão concluída. Reinicie o PC para aplicar tudo.', GREEN)
             messagebox.showinfo(
-                'ReversÃ£o concluÃ­da',
-                'ConfiguraÃ§Ãµes principais foram restauradas para padrÃ£o seguro.\n\n'
-                'Reinicie o PC para aplicar todas as mudanÃ§as.'
+                'Reversão concluída',
+                'Configurações principais foram restauradas para padrão seguro.\n\n'
+                'Reinicie o PC para aplicar todas as mudanças.'
             )
         else:
-            self._set_status('ReversÃ£o concluÃ­da com avisos. Verifique o LOG.', YELLOW)
+            self._set_status('Reversão concluída com avisos. Verifique o LOG.', YELLOW)
 
-# â”€â”€â”€ Entry point â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+# ─── Entry point ──────────────────────────────────────────────────────────────
 def main():
-    # No Windows, verificar/solicitar admin
+    configure_windows_dpi_awareness()
+
+    # On Windows, check/request admin
     if platform.system() == 'Windows' and not is_admin():
-        # Tentar reiniciar — se falhar, continuar em modo limitado
+        # Try to relaunch — if it fails, continue with limited mode
         try:
             relaunch_as_admin()
         except:
             pass
 
     root = tk.Tk()
+    configure_tk_quality(root)
     app = ApexOptimizerApp(root)
 
-    # Centralizar a janela
+    # Center window
     root.update_idletasks()
     sw = root.winfo_screenwidth()
     sh = root.winfo_screenheight()

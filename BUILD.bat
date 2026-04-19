@@ -1,5 +1,5 @@
 @echo off
-title APEX OPTIMIZER — Build Script
+title APPEX OPTIMIZER — Build Script
 color 0C
 
 REM 🔥 Forçar uso da pasta do .bat
@@ -7,7 +7,7 @@ cd /d "%~dp0"
 
 echo.
 echo  =============================================================
-echo         APEX OPTIMIZER - BUILD PARA .EXE
+echo         APPEX OPTIMIZER - BUILD PARA .EXE
 echo         Este script instala e compila o app
 echo  =============================================================
 echo.
@@ -38,7 +38,7 @@ echo.
 
 :: Instalar dependências
 echo  [*] Instalando dependencias...
-pip install pyinstaller psutil --quiet
+pip install -r requirements.txt --quiet
 if errorlevel 1 (
     echo  [ERRO] Falha ao instalar dependencias
     pause
@@ -48,16 +48,37 @@ echo  [OK] Dependencias instaladas
 echo.
 
 :: Compilar .exe
-echo  [*] Compilando ApexOptimizer.exe...
+echo  [*] Compilando AppexOptimizer.exe...
 echo  (Isso pode demorar 1-3 minutos...)
 echo.
+
+set "APP_ICON_ARG="
+if exist "assets\apex_optimize_logo.ico" set "APP_ICON_ARG=--icon assets\apex_optimize_logo.ico"
+if exist "apex_optimize_logo.ico" set "APP_ICON_ARG=--icon apex_optimize_logo.ico"
+if exist "assets\appex_logo.ico" set "APP_ICON_ARG=--icon assets\appex_logo.ico"
+if exist "appex_logo.ico" set "APP_ICON_ARG=--icon appex_logo.ico"
+
+set "APP_LOGO_DATA_ARG="
+if exist "assets\apex_optimize_logo_transparent.png" set "APP_LOGO_DATA_ARG=--add-data assets\apex_optimize_logo_transparent.png;assets"
+if exist "apex_optimize_logo_transparent.png" set "APP_LOGO_DATA_ARG=--add-data apex_optimize_logo_transparent.png;."
+if exist "assets\apex_optimize_logo.png" set "APP_LOGO_DATA_ARG=--add-data assets\apex_optimize_logo.png;assets"
+if exist "apex_optimize_logo.png" set "APP_LOGO_DATA_ARG=--add-data apex_optimize_logo.png;."
+if exist "assets\appex_logo.png" set "APP_LOGO_DATA_ARG=--add-data assets\appex_logo.png;assets"
+if exist "appex_logo.png" set "APP_LOGO_DATA_ARG=--add-data appex_logo.png;."
+
+set "APP_WINDOW_ICONS_DATA_ARG="
+if exist "assets\icones.png" set "APP_WINDOW_ICONS_DATA_ARG=--add-data assets\icones.png;assets"
+if exist "icones.png" set "APP_WINDOW_ICONS_DATA_ARG=--add-data icones.png;."
 
 REM 🔥 Usa python -m para não depender do PATH
 python -m PyInstaller ^
     --onefile ^
     --windowed ^
-    --name "ApexOptimizer" ^
+    --name "AppexOptimizer" ^
     --uac-admin ^
+    %APP_ICON_ARG% ^
+    %APP_LOGO_DATA_ARG% ^
+    %APP_WINDOW_ICONS_DATA_ARG% ^
     --noconfirm ^
     main.py
 
@@ -70,7 +91,7 @@ if errorlevel 1 (
 
 echo.
 echo  ============================================================
-echo  [OK] ApexOptimizer.exe criado em: dist\ApexOptimizer.exe
+echo  [OK] AppexOptimizer.exe criado em: dist\AppexOptimizer.exe
 echo  ============================================================
 echo.
 
@@ -109,7 +130,7 @@ if defined SENSOR_DIR (
     )
 )
 
-if exist dist\ApexOptimizer.exe (
+if exist dist\AppexOptimizer.exe (
     explorer dist
 )
 

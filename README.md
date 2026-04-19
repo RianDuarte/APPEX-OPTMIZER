@@ -1,7 +1,7 @@
-# ⚡ APEX OPTIMIZER
+# ⚡ APPEX OPTIMIZER
 
 <div align="center">
-  <img src="https://readme-typing-svg.demolab.com?font=Consolas&weight=700&size=24&pause=1200&color=E63946&center=true&vCenter=true&width=700&lines=Windows+Gaming+Optimizer;Desempenho%2C+lat%C3%AAncia+e+controle;Interface+limpa+e+ajustes+revers%C3%ADveis" alt="APEX Optimizer typing" />
+  <img src="https://readme-typing-svg.demolab.com?font=Consolas&weight=700&size=24&pause=1200&color=E63946&center=true&vCenter=true&width=700&lines=Windows+Gaming+Optimizer;Desempenho%2C+lat%C3%AAncia+e+controle;Interface+limpa+e+ajustes+revers%C3%ADveis" alt="APPEX Optimizer typing" />
 
   <p><strong>Otimizador para Windows com foco em jogos, estabilidade e ajustes seguros.</strong></p>
 
@@ -59,7 +59,7 @@
 1. Clique com o botão direito em `BUILD.bat`.
 2. Escolha **Executar como administrador**.
 3. Aguarde a compilação.
-4. O executável sairá em `dist\ApexOptimizer.exe`.
+4. O executável sairá em `dist\AppexOptimizer.exe`.
 
 ## Itens sensíveis
 

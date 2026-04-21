@@ -9,10 +9,7 @@ from tkinter import ttk, messagebox, font
 import atexit
 import threading
 import subprocess
-import platform
-import ctypes
 import sys
-import os
 import time
 import gc
 import json
@@ -21,11 +18,13 @@ import csv
 import io
 import math
 import shutil
-import tempfile
 import zipfile
 import urllib.request
 import urllib.error
 import webbrowser
+import platform
+import os
+import ctypes
 from datetime import datetime
 
 _subprocess_run = subprocess.run
@@ -40,7 +39,7 @@ def _hidden_subprocess_kwargs(kwargs=None):
             startupinfo.wShowWindow = 0
             kwargs['startupinfo'] = startupinfo
         if 'creationflags' not in kwargs:
-            kwargs['creationflags'] = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
+            kwargs['creationflags'] = subprocess.CREATE_NO_WINDOW
     return kwargs
 
 def _run_hidden(*args, **kwargs):
@@ -49,9 +48,8 @@ def _run_hidden(*args, **kwargs):
 def _popen_hidden(*args, **kwargs):
     return _subprocess_popen(*args, **_hidden_subprocess_kwargs(kwargs))
 
-if os.name == 'nt':
-    subprocess.run = _run_hidden
-    subprocess.Popen = _popen_hidden
+subprocess.run = _run_hidden
+subprocess.Popen = _popen_hidden
 
 try:
     import winsound
@@ -75,15 +73,15 @@ except ImportError:
 APP_NAME    = "APPEX OPTIMIZER"
 APP_VERSION = "v2.0"
 BG          = "#050608"
-BG2         = "#0b0d12"
-BG3         = "#11141b"
+BG2         = "#09090b"
+BG3         = "#111114"
 RED         = "#ff1f2f"
 RED2        = "#ff5163"
 RED_DIM     = "#64111b"
-GRAY        = "#20242c"
-GRAY2       = "#313844"
+GRAY        = "#232327"
+GRAY2       = "#34343b"
 WHITE       = "#f5f7fb"
-WHITE2      = "#bcc2cf"
+WHITE2      = "#c9c9cf"
 GREEN       = "#39d353"
 YELLOW      = "#ffb000"
 FONT_TITLE  = ("Segoe UI Semibold", 28)
@@ -96,36 +94,39 @@ FONT_MONO   = ("Consolas", 11)
 def is_admin():
     try:
         return ctypes.windll.shell32.IsUserAnAdmin()
-    except:
+    except Exception:
         return False
 
-def relaunch_as_admin():
-    ctypes.windll.shell32.ShellExecuteW(
-        None, "runas", sys.executable, " ".join(sys.argv), None, 1
-    )
-    sys.exit()
 
 def configure_windows_dpi_awareness():
     if platform.system() != 'Windows':
         return
 
     try:
-        # Per-monitor v2: renderiza nítido em escalas diferentes por monitor.
-        ctypes.windll.user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4))
-        return
-    except:
-        pass
-
-    try:
-        ctypes.windll.shcore.SetProcessDpiAwareness(2)
-        return
-    except:
+        if hasattr(ctypes.windll, 'shcore'):
+            ctypes.windll.shcore.SetProcessDpiAwareness(2)
+            return
+    except Exception:
         pass
 
     try:
         ctypes.windll.user32.SetProcessDPIAware()
-    except:
+    except Exception:
         pass
+
+
+def should_auto_elevate_on_startup():
+    return os.environ.get('APPEX_AUTO_ELEVATE', '').strip().lower() in {'1', 'true', 'yes', 'on'}
+
+
+def relaunch_as_admin():
+    if platform.system() != 'Windows':
+        return False
+
+    params = ' '.join(f'"{arg}"' for arg in sys.argv)
+    result = ctypes.windll.shell32.ShellExecuteW(None, 'runas', sys.executable, params, None, 1)
+    return result > 32
+
 
 def configure_tk_quality(root):
     # Padroniza tipografia e escala para melhorar nitidez de texto/controles.
@@ -232,6 +233,10 @@ class HardwareDetector:
         if not text:
             return ""
         return re.sub(r'[^a-z0-9]+', '', str(text).lower())
+
+    def _normalize_name(self, text):
+        # Backward-compatible alias used by existing detection paths.
+        return self._normalize_key(text)
 
     def _format_link_speed(self, speed_bps):
         v = self._as_int(speed_bps, 0)
@@ -1372,142 +1377,379 @@ class Optimizer:
         except:
             pass
 
+    def _state_owner_id(self):
+        machine = (os.getenv('COMPUTERNAME') or '').strip().lower()
+        user = (os.getenv('USERNAME') or '').strip().lower()
+        return f"{machine}|{user}"
+
     def set_state_flags(self, flags: dict):
-        for k, v in (flags or {}).items():
-            self.set_state_flag(str(k), bool(v))
+        if not isinstance(flags, dict):
+            return
 
-    # ── 1. Power Plan ──────────────────────────────────────────────────────────
-    def apply_power_plan(self):
-        self.log("[⚡] Configurando plano de energia máximo...", "head")
+        owner = self._state_owner_id().replace('"', '')
+        entries = []
+        for k, v in flags.items():
+            key = str(k or '').strip().replace('"', '')
+            if not key:
+                continue
+            val = 1 if bool(v) else 0
+            entries.append((key, val))
 
-        def _list_power_plans():
-            out = subprocess.run(
-                ['powercfg', '/list'],
-                capture_output=True, text=True, timeout=10
-            )
-            plans = []
-            for line in (out.stdout or '').splitlines():
-                m_guid = re.search(r'([0-9a-fA-F-]{36})', line)
-                if not m_guid:
-                    continue
-                m_name = re.search(r'\((.*?)\)', line)
-                plans.append({
-                    'guid': m_guid.group(1),
-                    'name': m_name.group(1).strip() if m_name else ''
-                })
-            return plans
+        if not entries:
+            return
 
-        plan_name = f"{APP_NAME} - MAX FPS"
-        before = _list_power_plans()
-        before_guids = {p['guid'].lower() for p in before}
-
-        # Reutiliza plano já existente com nome do app; senão cria um novo com base no Ultimate.
-        target_guid = None
-        for p in before:
-            if p.get('name', '').strip().lower() == plan_name.lower():
-                target_guid = p['guid']
-                break
-
-        if not target_guid:
-            self.run_ps(
-                'powercfg -duplicatescheme e9a42b02-d5df-448d-aa00-03f14749eb61',
-                "Criar plano do app"
-            )
-            time.sleep(0.5)
-
-            after_create = _list_power_plans()
-            for p in after_create:
-                g = p.get('guid', '').lower()
-                if g and g not in before_guids:
-                    target_guid = p['guid']
-                    break
-
-            if not target_guid:
-                for p in after_create:
-                    n = p.get('name', '').lower()
-                    if 'ultimate' in n or 'desempenho máximo' in n or 'alto desempenho' in n:
-                        target_guid = p['guid']
-                        break
-
-        if target_guid:
-            self.run_cmd(f'powercfg /changename {target_guid} "{plan_name}"', "Nomear plano do app")
-            self.run_cmd(f'powercfg /setactive {target_guid}', "Ativar plano do app")
-            self.log(f"[✓] Plano ativo do app: {plan_name} ({target_guid})", "ok")
-
-            # Remove todos os outros planos, mantendo somente o plano criado pelo app.
-            deleted = 0
-            failed = 0
-            current_plans = _list_power_plans()
-            for p in current_plans:
-                guid = p.get('guid', '')
-                if not guid or guid.lower() == target_guid.lower():
-                    continue
-                r_del = subprocess.run(
-                    ['powercfg', '/delete', guid],
-                    capture_output=True, text=True, timeout=10
+        try:
+            cmd_parts = [
+                f'If (-Not (Test-Path "{self._state_reg_path}")) {{ New-Item -Path "{self._state_reg_path}" -Force | Out-Null }}',
+                f'Set-ItemProperty -Path "{self._state_reg_path}" -Name "__owner" -Type String -Value "{owner}" -Force',
+            ]
+            for key, val in entries:
+                cmd_parts.append(
+                    f'Set-ItemProperty -Path "{self._state_reg_path}" -Name "{key}" -Type DWord -Value {val} -Force'
                 )
-                if r_del.returncode == 0:
-                    deleted += 1
-                else:
-                    failed += 1
+            self.run_ps('; '.join(cmd_parts), 'State flags batch write')
+        except:
+            # Fallback granulado para não perder marcação mesmo se batch falhar.
+            for key, val in entries:
+                self.set_state_flag(key, bool(val))
 
-            self.log(f"[INFO] Planos removidos: {deleted}; não removidos: {failed}", "info")
-        else:
-            # Fallback para High Performance se não conseguir criar/descobrir o plano do app.
-            self.run_cmd('powercfg /setactive 8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c')
-            self.log("[AVISO] Não foi possível preparar plano exclusivo do app; usando Alto Desempenho.", "warn")
+    def get_state_flags(self):
+        defaults = {
+            'perf_power': False,
+            'perf_power_delivery': False,
+            'remove_bloatware': False,
+            'disable_services': False,
+            'perf_graphics': False,
+            'force_hags': False,
+            'perf_input': False,
+            'perf_network': False,
+            'perf_timer': False,
+            'perf_nic': False,
+            'perf_tcp_latency': False,
+            'perf_kernel_sched': False,
+            'perf_mpo_fix': False,
+            'perf_storage': False,
+            'perf_bg_policies': False,
+            'perf_startup': False,
+            'perf_diag_tasks': False,
+            'perf_optional_features': False,
+            'perf_nic_power': False,
+            'perf_legacy_components': False,
+            'perf_visuals': False,
+            'disable_wu': False,
+            'disable_core_isolation': False,
+            'disable_spooler': False,
+            'disable_defender': False,
+        }
 
-        # Definir mínimo/máximo de CPU para 100%
-        self.run_ps(
-            'powercfg /setacvalueindex SCHEME_CURRENT SUB_PROCESSOR PROCTHROTTLEMIN 100; '
-            'powercfg /setacvalueindex SCHEME_CURRENT SUB_PROCESSOR PROCTHROTTLEMAX 100; '
-            'powercfg /setacvalueindex SCHEME_CURRENT SUB_PROCESSOR CSTATE 0; '
-            'powercfg /setacvalueindex SCHEME_CURRENT SUB_PROCESSOR CPMINCORES 100; '
-            'powercfg /setactive SCHEME_CURRENT',
-            "CPU 100%"
+        if platform.system() != 'Windows':
+            return dict(defaults)
+
+        script = f'''
+$path = "{self._state_reg_path}"
+if (-not (Test-Path $path)) {{
+    [PSCustomObject]@{{}}
+}} else {{
+    $p = Get-ItemProperty -Path $path -ErrorAction SilentlyContinue
+    [PSCustomObject]@{{
+        perf_power = [int]($p.perf_power -as [int])
+        perf_power_delivery = [int]($p.perf_power_delivery -as [int])
+        remove_bloatware = [int]($p.remove_bloatware -as [int])
+        disable_services = [int]($p.disable_services -as [int])
+        perf_graphics = [int]($p.perf_graphics -as [int])
+        force_hags = [int]($p.force_hags -as [int])
+        perf_input = [int]($p.perf_input -as [int])
+        perf_network = [int]($p.perf_network -as [int])
+        perf_timer = [int]($p.perf_timer -as [int])
+        perf_nic = [int]($p.perf_nic -as [int])
+        perf_tcp_latency = [int]($p.perf_tcp_latency -as [int])
+        perf_kernel_sched = [int]($p.perf_kernel_sched -as [int])
+        perf_mpo_fix = [int]($p.perf_mpo_fix -as [int])
+        perf_storage = [int]($p.perf_storage -as [int])
+        perf_bg_policies = [int]($p.perf_bg_policies -as [int])
+        perf_startup = [int]($p.perf_startup -as [int])
+        perf_diag_tasks = [int]($p.perf_diag_tasks -as [int])
+        perf_optional_features = [int]($p.perf_optional_features -as [int])
+        perf_nic_power = [int]($p.perf_nic_power -as [int])
+        perf_legacy_components = [int]($p.perf_legacy_components -as [int])
+        perf_visuals = [int]($p.perf_visuals -as [int])
+        disable_wu = [int]($p.disable_wu -as [int])
+        disable_core_isolation = [int]($p.disable_core_isolation -as [int])
+        disable_spooler = [int]($p.disable_spooler -as [int])
+        disable_defender = [int]($p.disable_defender -as [int])
+    }}
+}}
+'''
+
+        rows = self._run_ps_json(script, timeout=10)
+        if rows:
+            try:
+                parsed = rows[0] if isinstance(rows, list) else rows
+                if isinstance(parsed, dict):
+                    for key in defaults:
+                        defaults[key] = bool(self._as_int(parsed.get(key, 0), 0))
+            except:
+                pass
+
+        return defaults
+
+    def _persistence_task_name(self):
+        return 'APPEX OPTIMIZER - PERSIST'
+
+    def _persistence_launch_command(self):
+        exe = os.path.abspath(sys.executable)
+        script = os.path.abspath(sys.argv[0])
+        if getattr(sys, 'frozen', False) or exe.lower().endswith('.exe'):
+            return f'"{exe}" --enforce-persistent'
+        return f'"{exe}" "{script}" --enforce-persistent'
+
+    def _ensure_persistence_task(self):
+        if platform.system() != 'Windows':
+            return False
+
+        task_name = self._persistence_task_name().replace("'", "''")
+        exe = os.path.abspath(sys.executable).replace("'", "''")
+        arg = self._persistence_launch_command().replace("'", "''")
+        script = f'''
+$taskName = '{task_name}'
+$exe = '{exe}'
+$arg = '{arg}'
+$action = New-ScheduledTaskAction -Execute $exe -Argument $arg
+$trigger = New-ScheduledTaskTrigger -AtLogOn
+$principal = New-ScheduledTaskPrincipal -UserId ([System.Security.Principal.WindowsIdentity]::GetCurrent().Name) -LogonType Interactive -RunLevel Highest
+Register-ScheduledTask -TaskName $taskName -Action $action -Trigger $trigger -Principal $principal -Force | Out-Null
+'''
+        return self.run_ps(script, 'Instalar tarefa persistente')
+
+    def _remove_persistence_task(self):
+        if platform.system() != 'Windows':
+            return False
+
+        task_name = self._persistence_task_name().replace('"', '')
+        return self.run_ps(
+            f'Unregister-ScheduledTask -TaskName "{task_name}" -Confirm:$false -ErrorAction SilentlyContinue',
+            'Remover tarefa persistente'
         )
-        self.log("[✓] CPU mínimo/máximo em 100% + C-States/Core Parking ajustados", "ok")
 
-        # Desativar suspensão seletiva de USB
+    def apply_power_plan(self):
+        self.log("[⚡] Aplicando plano de energia agressivo para máxima performance...", "head")
+        target_name = APP_NAME.replace('"', '').strip() or "APPEX OPTIMIZER"
         self.run_ps(
-            'powercfg /setacvalueindex SCHEME_CURRENT 2a737441-1930-4402-8d77-b2bebba308a3 '
-            '48e6b7a6-50f5-4782-a5d4-53bb8f07e226 0; powercfg /setactive SCHEME_CURRENT',
-            "Desativar USB suspend"
+            '$ultimate = "e9a42b02-d5df-448d-aa00-03f14749eb61"; '
+            '$high = "8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c"; '
+            f'$targetName = "{target_name}"; '
+            '$legacyName = "APPEX OPTIMIZER - MAX FPS"; '
+            '$listRaw = (powercfg /list 2>$null | Out-String); '
+            '$lines = $listRaw -split "`r?`n"; '
+            '$targetGuids = @(); '
+            'foreach ($ln in $lines) { '
+            '  if ($ln -match "([0-9a-fA-F-]{36}).*\\((.*?)\\)") { '
+            '    $g = $Matches[1]; $n = $Matches[2]; '
+            '    if ($n -eq $targetName -or $n -eq $legacyName) { $targetGuids += $g } '
+            '  } '
+            '}; '
+            '$targetGuid = $null; '
+            'if ($targetGuids.Count -gt 0) { '
+            '  $targetGuid = $targetGuids[0]; '
+            '  powercfg /changename $targetGuid $targetName 2>$null | Out-Null; '
+            '} else { '
+            '  $dup = (powercfg /duplicatescheme $ultimate 2>$null | Out-String); '
+            '  if ($dup -match "([0-9a-fA-F-]{36})") { $targetGuid = $Matches[1] }; '
+            '  if ($targetGuid) { powercfg /changename $targetGuid $targetName 2>$null | Out-Null } '
+            '}; '
+            '$activated = $false; '
+            'if ($targetGuid) { '
+            '  powercfg /setactive $targetGuid 2>$null; '
+            '  if ($LASTEXITCODE -eq 0) { $activated = $true }; '
+            '}; '
+            'if (-not $activated) { '
+            '  powercfg /setactive $high 2>$null | Out-Null; '
+            '  if ($LASTEXITCODE -eq 0) { $activated = $true } '
+            '}; '
+            'if ($targetGuids.Count -gt 1) { '
+            '  for ($i = 1; $i -lt $targetGuids.Count; $i++) { '
+            '    powercfg /delete $targetGuids[$i] 2>$null | Out-Null '
+            '  } '
+            '}; '
+            'powercfg /setacvalueindex SCHEME_CURRENT SUB_PROCESSOR PROCTHROTTLEMIN 100 2>$null; '
+            'powercfg /setacvalueindex SCHEME_CURRENT SUB_PROCESSOR PROCTHROTTLEMAX 100 2>$null; '
+            'powercfg /setdcvalueindex SCHEME_CURRENT SUB_PROCESSOR PROCTHROTTLEMIN 100 2>$null; '
+            'powercfg /setdcvalueindex SCHEME_CURRENT SUB_PROCESSOR PROCTHROTTLEMAX 100 2>$null; '
+            'powercfg /setacvalueindex SCHEME_CURRENT SUB_PROCESSOR CPMINCORES 100 2>$null; '
+            'powercfg /setacvalueindex SCHEME_CURRENT SUB_PROCESSOR CPMAXCORES 100 2>$null; '
+            'powercfg /setdcvalueindex SCHEME_CURRENT SUB_PROCESSOR CPMINCORES 100 2>$null; '
+            'powercfg /setdcvalueindex SCHEME_CURRENT SUB_PROCESSOR CPMAXCORES 100 2>$null; '
+            'powercfg /setacvalueindex SCHEME_CURRENT SUB_PROCESSOR PERFBOOSTMODE 2 2>$null; '
+            'powercfg /setdcvalueindex SCHEME_CURRENT SUB_PROCESSOR PERFBOOSTMODE 2 2>$null; '
+            'powercfg /setacvalueindex SCHEME_CURRENT SUB_PROCESSOR PERFEPP 0 2>$null; '
+            'powercfg /setdcvalueindex SCHEME_CURRENT SUB_PROCESSOR PERFEPP 0 2>$null; '
+            'powercfg /setacvalueindex SCHEME_CURRENT SUB_PROCESSOR IDLEDISABLE 1 2>$null; '
+            'powercfg /setdcvalueindex SCHEME_CURRENT SUB_PROCESSOR IDLEDISABLE 1 2>$null; '
+            'powercfg /setactive SCHEME_CURRENT 2>$null',
+            "Plano de energia máximo"
         )
-        self.log("[✓] Suspensão seletiva USB desativada", "ok")
+        self.log("[✓] Plano de energia do app aplicado sem duplicação", "ok")
+        self.log("[✓] CPU em modo agressivo (boost/EPP/idle/core parking) em AC/DC", "ok")
         self.progress(10)
 
-    # ── 2. Remove Bloatware ────────────────────────────────────────────────────
+    def apply_power_delivery_profile(self):
+        self.log("[🔋] Aplicando energia avançada para CPU/GPU...", "head")
+        self.run_ps(
+            'powercfg /setacvalueindex SCHEME_CURRENT SUB_PCIEXPRESS ASPM 0 2>$null; '
+            'powercfg /setdcvalueindex SCHEME_CURRENT SUB_PCIEXPRESS ASPM 0 2>$null; '
+            'powercfg /setacvalueindex SCHEME_CURRENT 2a737441-1930-4402-8d77-b2bebba308a3 48e6b7a6-50f5-4782-a5d4-53bb8f07e226 0 2>$null; '
+            'powercfg /setdcvalueindex SCHEME_CURRENT 2a737441-1930-4402-8d77-b2bebba308a3 48e6b7a6-50f5-4782-a5d4-53bb8f07e226 0 2>$null; '
+            'powercfg /setacvalueindex SCHEME_CURRENT SUB_DISK DISKIDLE 0 2>$null; '
+            'powercfg /setdcvalueindex SCHEME_CURRENT SUB_DISK DISKIDLE 0 2>$null; '
+            'powercfg /x -standby-timeout-ac 0 2>$null; '
+            'powercfg /x -standby-timeout-dc 0 2>$null; '
+            'powercfg /x -hibernate-timeout-ac 0 2>$null; '
+            'powercfg /x -hibernate-timeout-dc 0 2>$null; '
+            'powercfg /setactive SCHEME_CURRENT 2>$null',
+            "Energia avançada"
+        )
+        self.log("[✓] PCIe/USB/disco sem economia agressiva em AC/DC", "ok")
+        self.log("[✓] Sleep/hibernate timeouts zerados para evitar downclock por idle", "ok")
+        self.progress(16)
+
+    def apply_background_policy_profile(self):
+        self.log("[🧱] Aplicando políticas agressivas de background...", "head")
+        self.run_ps(
+            '$pDo = "HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows\\DeliveryOptimization"; '
+            '$pCloud = "HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows\\CloudContent"; '
+            '$pData = "HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows\\DataCollection"; '
+            '$pSystem = "HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows\\System"; '
+            '$pWer = "HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows\\Windows Error Reporting"; '
+            '$pAppPrivacy = "HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows\\AppPrivacy"; '
+            '$pAdv = "HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows\\AdvertisingInfo"; '
+            'foreach ($p in @($pDo,$pCloud,$pData,$pSystem,$pWer,$pAppPrivacy,$pAdv)) { '
+            '  if (-not (Test-Path $p)) { New-Item -Path $p -Force | Out-Null } '
+            '}; '
+            'Set-ItemProperty -Path $pDo -Name "DODownloadMode" -Type DWord -Value 0 -Force; '
+            'Set-ItemProperty -Path $pCloud -Name "DisableWindowsConsumerFeatures" -Type DWord -Value 1 -Force; '
+            'Set-ItemProperty -Path $pCloud -Name "DisableCloudOptimizedContent" -Type DWord -Value 1 -Force -ErrorAction SilentlyContinue; '
+            'Set-ItemProperty -Path $pCloud -Name "DisableTailoredExperiencesWithDiagnosticData" -Type DWord -Value 1 -Force -ErrorAction SilentlyContinue; '
+            'Set-ItemProperty -Path $pData -Name "AllowTelemetry" -Type DWord -Value 0 -Force; '
+            'Set-ItemProperty -Path $pSystem -Name "EnableActivityFeed" -Type DWord -Value 0 -Force -ErrorAction SilentlyContinue; '
+            'Set-ItemProperty -Path $pSystem -Name "PublishUserActivities" -Type DWord -Value 0 -Force -ErrorAction SilentlyContinue; '
+            'Set-ItemProperty -Path $pSystem -Name "UploadUserActivities" -Type DWord -Value 0 -Force -ErrorAction SilentlyContinue; '
+            'Set-ItemProperty -Path $pWer -Name "Disabled" -Type DWord -Value 1 -Force; '
+            'Set-ItemProperty -Path $pAppPrivacy -Name "LetAppsRunInBackground" -Type DWord -Value 2 -Force -ErrorAction SilentlyContinue; '
+            'Set-ItemProperty -Path $pAdv -Name "DisabledByGroupPolicy" -Type DWord -Value 1 -Force -ErrorAction SilentlyContinue',
+            "Políticas de background"
+        )
+        self.log("[✓] Delivery Optimization e cloud content minimizados", "ok")
+        self.log("[✓] Telemetria, Activity Feed e WER em perfil mínimo", "ok")
+        self.log("[✓] Apps em background bloqueados por política", "ok")
+        self.progress(86)
+
+    def apply_startup_trim_profile(self):
+        self.log("[🚀] Aplicando limpeza segura de inicialização...", "head")
+        self.run_ps(r'''
+$patterns = @(
+    'onedrive',
+    'copilot',
+    'widgets'
+)
+
+$runPairs = @(
+    @("HKCU:\Software\Microsoft\Windows\CurrentVersion\Run", "HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run"),
+    @("HKLM:\Software\Microsoft\Windows\CurrentVersion\Run", "HKLM:\Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run"),
+    @("HKLM:\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Run", "HKLM:\Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run32")
+)
+
+$disabled = [byte[]](3,0,0,0,0,0,0,0,0,0,0,0)
+foreach ($pair in $runPairs) {
+    $runPath = $pair[0]
+    $approvedPath = $pair[1]
+    if (-not (Test-Path $runPath)) { continue }
+    if (-not (Test-Path $approvedPath)) { New-Item -Path $approvedPath -Force | Out-Null }
+
+    $vals = (Get-ItemProperty -Path $runPath -ErrorAction SilentlyContinue).PSObject.Properties |
+        Where-Object { $_.Name -notin @("PSPath","PSParentPath","PSChildName","PSDrive","PSProvider") }
+
+    foreach ($v in $vals) {
+        $blob = (([string]$v.Name) + " " + ([string]$v.Value)).ToLower()
+        $hit = $false
+        foreach ($p in $patterns) {
+            if ($blob.Contains($p)) { $hit = $true; break }
+        }
+        if ($hit) {
+            Set-ItemProperty -Path $approvedPath -Name $v.Name -Type Binary -Value $disabled -Force -ErrorAction SilentlyContinue
+        }
+    }
+}
+''', "Startup trim")
+        self.log("[✓] Entradas pesadas de startup foram desativadas (quando detectadas)", "ok")
+
+    def apply_optional_features_profile(self):
+        self.log("[🧩] Desativando recursos opcionais de virtualização (safe)...", "head")
+        self.run_ps(
+            '$features = @("Microsoft-Hyper-V-All","Containers-DisposableClientVM","VirtualMachinePlatform","Microsoft-Windows-Subsystem-Linux"); '
+            'foreach ($f in $features) { '
+            '  try { dism.exe /Online /Disable-Feature /FeatureName:$f /NoRestart | Out-Null } catch {} '
+            '}',
+            "Optional features"
+        )
+        self.log("[✓] Hyper-V/Sandbox/VMP/WSL desativados quando presentes", "ok")
+
+    def apply_diagnostic_tasks_profile(self):
+        self.log("[🧪] Desativando tarefas de diagnóstico/telemetria...", "head")
+        self.run_ps(r'''
+$tasks = @(
+    "\Microsoft\Windows\Application Experience\Microsoft Compatibility Appraiser",
+    "\Microsoft\Windows\Application Experience\ProgramDataUpdater",
+    "\Microsoft\Windows\Autochk\Proxy",
+    "\Microsoft\Windows\Customer Experience Improvement Program\Consolidator",
+    "\Microsoft\Windows\Customer Experience Improvement Program\KernelCeipTask",
+    "\Microsoft\Windows\Customer Experience Improvement Program\UsbCeip",
+    "\Microsoft\Windows\DiskDiagnostic\Microsoft-Windows-DiskDiagnosticDataCollector",
+    "\Microsoft\Windows\Power Efficiency Diagnostics\AnalyzeSystem"
+)
+foreach ($t in $tasks) { schtasks /Change /TN $t /Disable 2>$null | Out-Null }
+''', "Disable diagnostic tasks")
+        self.log("[✓] Tarefas de diagnóstico/telemetria desativadas", "ok")
+
+    def apply_nic_power_profile(self):
+        self.log("[🔌] Aplicando perfil de energia agressivo na NIC...", "head")
+        self.run_ps(
+            'Get-NetAdapter -Physical -ErrorAction SilentlyContinue | '
+            'Where-Object {$_.Status -eq "Up"} | ForEach-Object { '
+            '  try { Set-NetAdapterPowerManagement -Name $_.Name -AllowComputerToTurnOffDevice Disabled -NoRestart -ErrorAction SilentlyContinue } catch {}; '
+            '  try { Set-NetAdapterPowerManagement -Name $_.Name -WakeOnMagicPacket Disabled -NoRestart -ErrorAction SilentlyContinue } catch {}; '
+            '  try { Set-NetAdapterPowerManagement -Name $_.Name -WakeOnPattern Disabled -NoRestart -ErrorAction SilentlyContinue } catch {} '
+            '}',
+            "NIC power profile"
+        )
+        self.log("[✓] Economia de energia da NIC reduzida para latência/performance", "ok")
+
+    def apply_legacy_windows_components_profile(self):
+        self.log("[🧩] Desativando componentes legados do Windows...", "head")
+        self.run_ps(r'''
+$wordPad = Get-WindowsCapability -Online | Where-Object { $_.Name -like 'Microsoft.Windows.WordPad*' -and $_.State -eq 'Installed' } | Select-Object -First 1
+if ($wordPad) {
+    try { Remove-WindowsCapability -Online -Name $wordPad.Name -ErrorAction SilentlyContinue | Out-Null } catch {}
+}
+
+$p = "HKLM:\SYSTEM\CurrentControlSet\Control\Terminal Server"
+If (-Not (Test-Path $p)) { New-Item -Path $p -Force | Out-Null }
+Set-ItemProperty -Path $p -Name "fDenyTSConnections" -Type DWord -Value 1 -Force -ErrorAction SilentlyContinue
+Set-ItemProperty -Path $p -Name "fAllowToGetHelp" -Type DWord -Value 0 -Force -ErrorAction SilentlyContinue
+''', "Legacy components")
+        self.log("[✓] WordPad removido quando disponível", "ok")
+        self.log("[✓] Área de Trabalho Remota desativada", "ok")
+
     def remove_bloatware(self):
-        self.log("[🧹] Removendo apps desnecessários...", "head")
+        self.log("[🗑] Removendo apps pré-instalados desnecessários...", "head")
 
         apps = [
-            # Xbox
-            "Microsoft.XboxApp", "Microsoft.XboxGameCallableUI",
-            "Microsoft.XboxIdentityProvider", "Microsoft.XboxSpeechToTextOverlay",
-            "Microsoft.XboxGamingOverlay", "Microsoft.XboxGameOverlay",
-            "Microsoft.Xbox.TCUI", "Microsoft.GamingApp",
-            "Microsoft.XboxConsoleCompanion",
-            # Cortana / Pesquisa
-            "Microsoft.549981C3F5F10",  # Cortana
-            # IA / Copilot / Recall (varia por build do Windows)
-            "Microsoft.Copilot",
-            "Microsoft.WindowsCopilot",
-            "Microsoft.Windows.Ai.Copilot.Provider",
-            "MicrosoftWindows.Client.CBS",
-            "MicrosoftWindows.Client.AIXHost",
-            "MicrosoftWindows.Client.AI",
-            "MicrosoftWindows.Client.Recall",
-            # Widgets
+            "Microsoft.XboxApp",
+            "Microsoft.XboxGameOverlay",
+            "Microsoft.XboxGamingOverlay",
+            "Microsoft.XboxIdentityProvider",
+            "Microsoft.XboxSpeechToTextOverlay",
             "MicrosoftWindows.Client.WebExperience",
-            # OneDrive (system-wide)
-            "Microsoft.OneDrive",
-            # Office / Chat do Teams
-            "MicrosoftTeams", "Microsoft.Teams",
-            # Outros bloatwares
             "Clipchamp.Clipchamp",
-            "Microsoft.MixedReality.Portal",
-            "Microsoft.SkypeApp",
             "Microsoft.BingNews",
             "Microsoft.BingWeather",
             "Microsoft.BingFinance",
@@ -1516,11 +1758,11 @@ class Optimizer:
             "Microsoft.ZuneVideo",
             "Microsoft.People",
             "Microsoft.WindowsMaps",
+            "Microsoft.WindowsAlarms",
             "Microsoft.WindowsSoundRecorder",
+            "Microsoft.GetHelp",
             "Microsoft.Getstarted",
-            "Microsoft.3DBuilder",
-            "Microsoft.Print3D",
-            "Microsoft.Paint3D",
+            "Microsoft.Paint",
             "Microsoft.OutlookForWindows",
             "microsoft.windowscommunicationsapps",
             "Microsoft.Todos",
@@ -1529,14 +1771,12 @@ class Optimizer:
             "Microsoft.QuickAssist",
             "Microsoft.News",
             "Microsoft.BingSearch",
-            # Pré-instalados de terceiros
-            "4DF9E0F8.Netflix",
-            "Microsoft.Messenger",
-            "Amazon.com.Amazon",
-            "Booking.com",
-            "PicsArt-Photostudio",
-            "AdobeSystems.AdobeExpress",
-            "LinkedInforWindows",
+            "Microsoft.MicrosoftSolitaireCollection",
+            "Microsoft.SkypeApp",
+            "MSTeams",
+            "MicrosoftTeams",
+            "Microsoft.OneNote",
+            "Microsoft.Office.OneNote",
         ]
 
         try:
@@ -1584,7 +1824,6 @@ class Optimizer:
             if processed % 5 == 0 or processed == len(pending_apps):
                 self.log(f"  → Remoção em andamento: {processed}/{len(pending_apps)} apps pendentes...", "info")
 
-        # Remover executável do OneDrive
         self.run_cmd(
             'taskkill /f /im OneDrive.exe 2>nul & '
             '%SystemRoot%\\System32\\OneDriveSetup.exe /uninstall 2>nul & '
@@ -1597,7 +1836,6 @@ class Optimizer:
         else:
             self.log("[✓] Nenhum app pendente para remover (todos já estavam ausentes)", "ok")
 
-        # Políticas para reduzir recursos de IA no shell do Windows (quando suportado).
         self.run_ps(
             '$p = "HKCU:\\Software\\Policies\\Microsoft\\Windows\\WindowsCopilot"; '
             'If (-Not (Test-Path $p)) { New-Item -Path $p -Force | Out-Null }; '
@@ -1810,19 +2048,7 @@ Write-Output "OK"
 
         if disable_windows_update:
             self.log("[🚫] Desativando Windows Update...", "info")
-            services_wu = ['wuauserv', 'WaaSMedicSvc', 'UsoSvc', 'DoSvc']
-            for svc in services_wu:
-                subprocess.run(['sc', 'config', svc, 'start=', 'disabled'],
-                               capture_output=True, timeout=10)
-                subprocess.run(['sc', 'stop', svc], capture_output=True, timeout=10)
-            # Bloquear via política
-            self.run_ps(
-                '$p = "HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows\\WindowsUpdate\\AU"; '
-                'If (-Not (Test-Path $p)) { New-Item -Path $p -Force | Out-Null }; '
-                'Set-ItemProperty -Path $p -Name "NoAutoUpdate" -Value 1 -Force; '
-                'Set-ItemProperty -Path $p -Name "AUOptions" -Value 1 -Force',
-                "Desativar WU policy"
-            )
+            self._apply_windows_update_lock()
             self.log("[✓] Windows Update desativado", "ok")
         else:
             self.log("[~] Windows Update mantido (modo seguro)", "info")
@@ -1834,6 +2060,35 @@ Write-Output "OK"
             self.log("[~] DNS mantido como está (compatibilidade universal)", "info")
         self.log("[✓] TCP otimizado", "ok")
         self.progress(78)
+
+    def _apply_windows_update_lock(self):
+        services_wu = ['wuauserv', 'WaaSMedicSvc', 'UsoSvc', 'DoSvc']
+        for svc in services_wu:
+            subprocess.run(['sc', 'config', svc, 'start=', 'disabled'], capture_output=True, timeout=10)
+            subprocess.run(['sc', 'stop', svc], capture_output=True, timeout=10)
+
+        self.run_ps(
+            '$pRoot = "HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows\\WindowsUpdate"; '
+            '$pAu = "$pRoot\\AU"; '
+            'If (-Not (Test-Path $pRoot)) { New-Item -Path $pRoot -Force | Out-Null }; '
+            'If (-Not (Test-Path $pAu)) { New-Item -Path $pAu -Force | Out-Null }; '
+            'Set-ItemProperty -Path $pAu -Name "NoAutoUpdate" -Value 1 -Type DWord -Force; '
+            'Set-ItemProperty -Path $pAu -Name "AUOptions" -Value 1 -Type DWord -Force; '
+            'Set-ItemProperty -Path $pRoot -Name "SetDisableUXWUAccess" -Value 1 -Type DWord -Force; '
+            'Set-ItemProperty -Path $pAu -Name "NoAutoRebootWithLoggedOnUsers" -Value 1 -Type DWord -Force',
+            "Desativar WU policy"
+        )
+
+        self.run_ps(
+            '$tasks = @( '
+            '  "\\Microsoft\\Windows\\WindowsUpdate\\Scheduled Start", '
+            '  "\\Microsoft\\Windows\\UpdateOrchestrator\\Schedule Scan", '
+            '  "\\Microsoft\\Windows\\UpdateOrchestrator\\USO_UxBroker", '
+            '  "\\Microsoft\\Windows\\UpdateOrchestrator\\UpdateModelTask" '
+            '); '
+            'foreach ($t in $tasks) { schtasks /Change /TN $t /Disable 2>$null | Out-Null }',
+            "Desativar tarefas do WU"
+        )
 
     # ── 7. Defender / Security ────────────────────────────────────────────────
     def apply_security_tweaks(self, disable_core_isolation=False,
@@ -1902,6 +2157,17 @@ Write-Output "OK"
         self.log("[✓] Dynamic tick desativado (menor latência)", "ok")
         self.progress(95)
 
+    def apply_timer_latency_profile(self):
+        self.log("[⏱] Aplicando perfil de timer/latência persistente...", "head")
+        self.run_ps(
+            'bcdedit /set useplatformclock false 2>$null; '
+            'bcdedit /set disabledynamictick yes 2>$null',
+            "Timer low-latency"
+        )
+        self.log("[✓] Dynamic tick desativado para reduzir latência", "ok")
+        self.log("[✓] HPET forçado foi evitado para manter compatibilidade", "info")
+        self.progress(96)
+
     # ── Full optimization sequence ─────────────────────────────────────────────
     def run_full(self, options: dict, current_status: dict = None):
         self.log("═" * 55, "sep")
@@ -1918,26 +2184,60 @@ Write-Output "OK"
         def _module_label(key: str) -> str:
             return {
                 'perf_power': 'Plano de energia máximo',
+                'perf_power_delivery': 'Energia avançada de CPU/GPU',
                 'remove_bloatware': 'Remover apps inúteis',
                 'disable_services': 'Desativar serviços desnecessários',
                 'perf_graphics': 'Prioridade GPU/CPU para jogos',
                 'force_hags': 'HAGS',
                 'perf_input': 'Perfil de input seguro',
-                'perf_runtime_priority': 'Prioridade automática de runtime',
                 'perf_network': 'Rede otimizada para jogos',
                 'perf_nic': 'Baixa latência na NIC',
                 'perf_tcp_latency': 'TCP de baixa latência',
                 'perf_kernel_sched': 'Escalonador do kernel',
                 'perf_mpo_fix': 'Correção MPO',
                 'perf_storage': 'Limpeza de temporários e memória segura',
+                'perf_bg_policies': 'Políticas agressivas de background',
+                'perf_startup': 'Limpeza segura de inicialização',
+                'perf_diag_tasks': 'Tarefas de diagnóstico/telemetria',
+                'perf_optional_features': 'Recursos opcionais de virtualização',
+                'perf_nic_power': 'Energia agressiva da NIC',
+                'perf_legacy_components': 'Componentes legados do Windows',
                 'perf_visuals': 'Efeitos visuais focados em performance',
-                'perf_stability': 'Estabilidade/throughput do sistema',
+                'perf_timer': 'Timer de baixa latência',
                 'disable_wu': 'Desativar Windows Update',
                 'disable_core_isolation': 'Desativar isolamento de núcleo',
                 'disable_spooler': 'Desativar Print Spooler',
                 'disable_defender': 'Desativar Defender',
-                'disable_defender_notifs': 'Desativar notificações do Defender',
             }.get(key, key)
+
+        def _skip_reason(key: str) -> str:
+            return {
+                'perf_power': 'plano de energia e limites de CPU já estão no perfil alvo',
+                'perf_power_delivery': 'PCIe/USB/disco já estavam no perfil de energia avançada',
+                'remove_bloatware': 'apps-alvo não foram encontrados (já removidos)',
+                'disable_services': 'serviços-alvo já estavam desativados',
+                'perf_graphics': 'prioridade de GPU/CPU para jogos já estava aplicada',
+                'force_hags': 'HAGS já está no modo configurado',
+                'perf_input': 'ajustes de input/game mode já estavam ativos',
+                'perf_network': 'chaves de throughput/rede já estão no padrão otimizado',
+                'perf_nic': 'Interrupt Moderation da NIC ativa já está em baixa latência',
+                'perf_tcp_latency': 'parâmetros TCP low-latency já estavam definidos',
+                'perf_kernel_sched': 'Win32PrioritySeparation já está no valor otimizado',
+                'perf_mpo_fix': 'MPO já estava no modo de compatibilidade',
+                'perf_storage': 'perfil de cache/last access já está otimizado',
+                'perf_bg_policies': 'políticas de background já estavam no perfil agressivo',
+                'perf_startup': 'startup já estava limpo para apps pesados',
+                'perf_diag_tasks': 'tarefas de diagnóstico/telemetria já estavam desativadas',
+                'perf_optional_features': 'Hyper-V/Sandbox/VMP/WSL já estavam desativados',
+                'perf_nic_power': 'perfil de energia da NIC já estava agressivo',
+                'perf_legacy_components': 'WordPad/Área de Trabalho Remota já estavam ajustados',
+                'perf_visuals': 'efeitos visuais já estão no perfil de performance',
+                'perf_timer': 'dynamic tick/HPET já estavam no perfil de baixa latência',
+                'disable_wu': 'estado atual do Windows Update já corresponde ao ajuste',
+                'disable_core_isolation': 'isolamento de núcleo já está no estado alvo',
+                'disable_spooler': 'Print Spooler já está no estado alvo',
+                'disable_defender': 'Windows Defender já está no estado alvo',
+            }.get(key, 'detecção do sistema indica que o ajuste já foi aplicado')
 
         selected_keys = [k for k, enabled in (options or {}).items() if bool(enabled)]
         already_keys = [k for k in selected_keys if _is_active(k)]
@@ -1947,6 +2247,8 @@ Write-Output "OK"
             self.log(f"[INFO] Pré-verificação: {len(already_keys)} já ativos, {len(pending_keys)} pendentes.", "info")
             if already_keys:
                 self.log("[~] Já ativos: " + ", ".join(_module_label(k) for k in already_keys), "info")
+                for k in already_keys:
+                    self.log(f"    • {_module_label(k)}: {_skip_reason(k)}.", "info")
             if pending_keys:
                 self.log("[→] Ainda serão aplicados: " + ", ".join(_module_label(k) for k in pending_keys), "info")
 
@@ -1959,6 +2261,7 @@ Write-Output "OK"
         if not options:
             options = {
                 'perf_power': False,
+                'perf_power_delivery': False,
                 'remove_bloatware': False,
                 'disable_services': False,
                 'perf_graphics': False,
@@ -1969,26 +2272,41 @@ Write-Output "OK"
                 'perf_kernel_sched': False,
                 'perf_mpo_fix': False,
                 'perf_storage': False,
+                'perf_bg_policies': False,
+                'perf_startup': False,
+                'perf_diag_tasks': False,
+                'perf_optional_features': False,
+                'perf_nic_power': False,
+                'perf_legacy_components': False,
                 'perf_visuals': False,
+                'perf_timer': False,
                 'disable_wu': False,
                 'disable_core_isolation': False,
                 'disable_spooler': False,
                 'disable_defender': False,
-                'disable_defender_notifs': False,
             }
 
         if options.get('perf_power', False):
             if _is_active('perf_power'):
-                self.log("[~] Plano de energia já estava otimizado; pulando.", "info")
+                self.log(f"[~] Plano de energia já estava otimizado; pulando ({_skip_reason('perf_power')}).", "info")
                 self.progress(10)
             else:
                 self.apply_power_plan()
         else:
-            self.progress(18)
+            self.progress(12)
+
+        if options.get('perf_power_delivery', False):
+            if _is_active('perf_power_delivery'):
+                self.log(f"[~] Energia avançada já estava aplicada; pulando ({_skip_reason('perf_power_delivery')}).", "info")
+                self.progress(16)
+            else:
+                self.apply_power_delivery_profile()
+        else:
+            self.progress(16)
 
         if options.get('remove_bloatware', False):
             if _is_active('remove_bloatware'):
-                self.log("[~] Remoção de bloatware já aplicada; pulando.", "info")
+                self.log(f"[~] Remoção de bloatware já aplicada; pulando ({_skip_reason('remove_bloatware')}).", "info")
                 self.progress(25)
             else:
                 self.remove_bloatware()
@@ -1997,7 +2315,7 @@ Write-Output "OK"
 
         if options.get('disable_services', False):
             if _is_active('disable_services'):
-                self.log("[~] Serviços desnecessários já estavam desativados; pulando.", "info")
+                self.log(f"[~] Serviços desnecessários já estavam desativados; pulando ({_skip_reason('disable_services')}).", "info")
                 self.progress(38)
             else:
                 self.disable_services(disable_print_spooler=options.get('disable_spooler', False))
@@ -2006,7 +2324,7 @@ Write-Output "OK"
 
         if options.get('perf_graphics', False):
             if _is_active('perf_graphics') and (not options.get('force_hags', False) or _is_active('force_hags')):
-                self.log("[~] Perfil de GPU já estava otimizado; pulando.", "info")
+                self.log(f"[~] Perfil de GPU já estava otimizado; pulando ({_skip_reason('perf_graphics')}).", "info")
                 self.progress(34)
             else:
                 self.apply_safe_gpu_profile(enable_hags=options.get('force_hags', False))
@@ -2015,102 +2333,138 @@ Write-Output "OK"
 
         if options.get('perf_input', False):
             if _is_active('perf_input'):
-                self.log("[~] Perfil de input já estava otimizado; pulando.", "info")
+                self.log(f"[~] Perfil de input já estava otimizado; pulando ({_skip_reason('perf_input')}).", "info")
                 self.progress(50)
             else:
                 self.apply_safe_input_profile()
         else:
             self.progress(50)
 
-        if options.get('perf_runtime_priority', False):
-            if _is_active('perf_runtime_priority'):
-                self.log("[~] Prioridade automática de runtime já estava ativa; pulando.", "info")
-            else:
-                self.apply_runtime_priority_profile()
-
         if options.get('perf_network', False):
             if _is_active('perf_network'):
-                self.log("[~] Ajustes de rede já estavam aplicados; pulando.", "info")
+                self.log(f"[~] Ajustes de rede já estavam aplicados; pulando ({_skip_reason('perf_network')}).", "info")
                 self.progress(78)
             else:
                 self.apply_network_tweaks(disable_windows_update=False, set_global_dns=False)
         else:
             self.progress(66)
 
+        if options.get('perf_timer', False):
+            if _is_active('perf_timer'):
+                self.log(f"[~] Timer de baixa latência já estava ativo; pulando ({_skip_reason('perf_timer')}).", "info")
+            else:
+                self.apply_timer_latency_profile()
+
         if options.get('perf_nic', False):
             if _is_active('perf_nic'):
-                self.log("[~] Perfil de NIC já estava aplicado; pulando.", "info")
+                self.log(f"[~] Perfil de NIC já estava aplicado; pulando ({_skip_reason('perf_nic')}).", "info")
             else:
                 self.apply_nic_low_latency_profile()
 
         if options.get('perf_tcp_latency', False):
             if _is_active('perf_tcp_latency'):
-                self.log("[~] TCP de baixa latência já estava aplicado; pulando.", "info")
+                self.log(f"[~] TCP de baixa latência já estava aplicado; pulando ({_skip_reason('perf_tcp_latency')}).", "info")
             else:
                 self.apply_tcp_low_latency_profile()
 
         if options.get('perf_kernel_sched', False):
             if _is_active('perf_kernel_sched'):
-                self.log("[~] Escalonador do kernel já estava otimizado; pulando.", "info")
+                self.log(f"[~] Escalonador do kernel já estava otimizado; pulando ({_skip_reason('perf_kernel_sched')}).", "info")
             else:
                 self.apply_kernel_scheduler_profile()
 
         if options.get('perf_mpo_fix', False):
             if _is_active('perf_mpo_fix'):
-                self.log("[~] Correção MPO já estava aplicada; pulando.", "info")
+                self.log(f"[~] Correção MPO já estava aplicada; pulando ({_skip_reason('perf_mpo_fix')}).", "info")
             else:
                 self.apply_mpo_disable_profile()
 
         if options.get('perf_storage', False):
             if _is_active('perf_storage'):
-                self.log("[~] Limpeza de temporários e memória segura já estavam aplicadas; pulando.", "info")
+                self.log(f"[~] Limpeza de temporários e memória segura já estavam aplicadas; pulando ({_skip_reason('perf_storage')}).", "info")
                 self.progress(82)
             else:
                 self.apply_safe_storage_profile()
         else:
             self.progress(82)
 
+        if options.get('perf_bg_policies', False):
+            if _is_active('perf_bg_policies'):
+                self.log(f"[~] Políticas de background já estavam aplicadas; pulando ({_skip_reason('perf_bg_policies')}).", "info")
+            else:
+                self.apply_background_policy_profile()
+
+        if options.get('perf_startup', False):
+            if _is_active('perf_startup'):
+                self.log(f"[~] Limpeza de inicialização já estava aplicada; pulando ({_skip_reason('perf_startup')}).", "info")
+            else:
+                self.apply_startup_trim_profile()
+
+        if options.get('perf_diag_tasks', False):
+            if _is_active('perf_diag_tasks'):
+                self.log(f"[~] Tarefas de diagnóstico já estavam ajustadas; pulando ({_skip_reason('perf_diag_tasks')}).", "info")
+            else:
+                self.apply_diagnostic_tasks_profile()
+
+        if options.get('perf_optional_features', False):
+            if _is_active('perf_optional_features'):
+                self.log(f"[~] Recursos opcionais já estavam no estado alvo; pulando ({_skip_reason('perf_optional_features')}).", "info")
+            else:
+                self.apply_optional_features_profile()
+
+        if options.get('perf_nic_power', False):
+            if _is_active('perf_nic_power'):
+                self.log(f"[~] Energia da NIC já estava otimizada; pulando ({_skip_reason('perf_nic_power')}).", "info")
+            else:
+                self.apply_nic_power_profile()
+
+        if options.get('perf_legacy_components', False):
+            if _is_active('perf_legacy_components'):
+                self.log(f"[~] Componentes legados já estavam ajustados; pulando ({_skip_reason('perf_legacy_components')}).", "info")
+            else:
+                self.apply_legacy_windows_components_profile()
+
         if options.get('perf_visuals', False):
             if _is_active('perf_visuals'):
-                self.log("[~] Ajustes visuais já estavam aplicados; pulando.", "info")
+                self.log(f"[~] Ajustes visuais já estavam aplicados; pulando ({_skip_reason('perf_visuals')}).", "info")
                 self.progress(94)
             else:
                 self.apply_visual_tweaks()
         else:
             self.progress(94)
-
-        if options.get('perf_stability', False):
-            if _is_active('perf_stability'):
-                self.log("[~] Ajustes de estabilidade já estavam aplicados; pulando.", "info")
-                self.progress(98)
-            else:
-                self.apply_safe_stability_profile()
         self.apply_legacy_advanced_options(options, current_status=current_status)
 
         # Persistir marcadores de estado dos módulos para tornar a verificação pós-reinicialização confiável.
         state_flags = {
             'perf_power': bool(options.get('perf_power', False)),
+            'perf_power_delivery': bool(options.get('perf_power_delivery', False)),
             'remove_bloatware': bool(options.get('remove_bloatware', False)),
             'disable_services': bool(options.get('disable_services', False)),
             'perf_graphics': bool(options.get('perf_graphics', False)),
             'force_hags': bool(options.get('force_hags', False)),
             'perf_input': bool(options.get('perf_input', False)),
-            'perf_runtime_priority': bool(options.get('perf_runtime_priority', False)),
             'perf_network': bool(options.get('perf_network', False)),
+            'perf_timer': bool(options.get('perf_timer', False)),
             'perf_nic': bool(options.get('perf_nic', False)),
             'perf_tcp_latency': bool(options.get('perf_tcp_latency', False)),
             'perf_kernel_sched': bool(options.get('perf_kernel_sched', False)),
             'perf_mpo_fix': bool(options.get('perf_mpo_fix', False)),
             'perf_storage': bool(options.get('perf_storage', False)),
+            'perf_bg_policies': bool(options.get('perf_bg_policies', False)),
+            'perf_startup': bool(options.get('perf_startup', False)),
+            'perf_diag_tasks': bool(options.get('perf_diag_tasks', False)),
+            'perf_optional_features': bool(options.get('perf_optional_features', False)),
+            'perf_nic_power': bool(options.get('perf_nic_power', False)),
+            'perf_legacy_components': bool(options.get('perf_legacy_components', False)),
             'perf_visuals': bool(options.get('perf_visuals', False)),
-            'perf_stability': bool(options.get('perf_stability', False)),
             'disable_wu': bool(options.get('disable_wu', False)),
             'disable_core_isolation': bool(options.get('disable_core_isolation', False)),
             'disable_spooler': bool(options.get('disable_spooler', False)),
             'disable_defender': bool(options.get('disable_defender', False)),
-            'disable_defender_notifs': bool(options.get('disable_defender_notifs', True)),
         }
         self.set_state_flags(state_flags)
+        # Modo one-shot: remove qualquer tarefa antiga de reaplicacao automatica.
+        self._remove_persistence_task()
 
         self.progress(100)
         self.log("═" * 55, "sep")
@@ -2148,6 +2502,10 @@ Write-Output "OK"
     def apply_safe_input_profile(self):
         self.log("[🖱️] Aplicando perfil de input seguro (baixa latência)...", "head")
         self.run_ps(
+            'If (-Not (Test-Path "HKCU:\\Control Panel\\Accessibility\\MouseKeys")) { New-Item -Path "HKCU:\\Control Panel\\Accessibility\\MouseKeys" -Force | Out-Null }; '
+            'Set-ItemProperty -Path "HKCU:\\Control Panel\\Accessibility\\MouseKeys" -Name "Flags" -Value "62" -Force -ErrorAction SilentlyContinue; '
+            'Set-ItemProperty -Path "HKCU:\\Control Panel\\Accessibility\\MouseKeys" -Name "MaximumSpeed" -Value "10" -Force -ErrorAction SilentlyContinue; '
+            'Set-ItemProperty -Path "HKCU:\\Control Panel\\Accessibility\\MouseKeys" -Name "TimeToMaximumSpeed" -Value "5000" -Force -ErrorAction SilentlyContinue; '
             'Set-ItemProperty -Path "HKCU:\\Control Panel\\Mouse" -Name "MouseSpeed" -Value "0" -Force; '
             'Set-ItemProperty -Path "HKCU:\\Control Panel\\Mouse" -Name "MouseThreshold1" -Value "0" -Force; '
             'Set-ItemProperty -Path "HKCU:\\Control Panel\\Mouse" -Name "MouseThreshold2" -Value "0" -Force; '
@@ -2282,43 +2640,8 @@ Write-Output "OK"
                 self.log("[~] Windows Update já estava desativado; pulando.", "info")
             else:
                 self.log("[⚙ï¸] Opção legada: desativando Windows Update...", "warn")
-                services_wu = ['wuauserv', 'WaaSMedicSvc', 'UsoSvc', 'DoSvc']
-                wu_snapshot = self._services_snapshot(services_wu)
-                for svc in services_wu:
-                    if self._service_already_disabled(wu_snapshot, svc):
-                        self.log(f"  [~] {svc} já estava desativado; pulando", "info")
-                        continue
-                    subprocess.run(['sc', 'config', svc, 'start=', 'disabled'], capture_output=True, timeout=10)
-                    subprocess.run(['sc', 'stop', svc], capture_output=True, timeout=10)
-                self.run_ps(
-                    '$pRoot = "HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows\\WindowsUpdate"; '
-                    '$pAu = "$pRoot\\AU"; '
-                    'If (-Not (Test-Path $pRoot)) { New-Item -Path $pRoot -Force | Out-Null }; '
-                    'If (-Not (Test-Path $pAu)) { New-Item -Path $pAu -Force | Out-Null }; '
-                    'Set-ItemProperty -Path $pAu -Name "NoAutoUpdate" -Value 1 -Type DWord -Force; '
-                    'Set-ItemProperty -Path $pAu -Name "AUOptions" -Value 1 -Type DWord -Force; '
-                    'Set-ItemProperty -Path $pRoot -Name "SetDisableUXWUAccess" -Value 1 -Type DWord -Force; '
-                    '$tasks = @( '
-                    '  "\\Microsoft\\Windows\\WindowsUpdate\\Scheduled Start", '
-                    '  "\\Microsoft\\Windows\\UpdateOrchestrator\\Schedule Scan", '
-                    '  "\\Microsoft\\Windows\\UpdateOrchestrator\\USO_UxBroker", '
-                    '  "\\Microsoft\\Windows\\UpdateOrchestrator\\UpdateModelTask" '
-                    '); '
-                    'foreach ($t in $tasks) { schtasks /Change /TN $t /Disable 2>$null | Out-Null }',
-                    "Desativar WU policy"
-                )
+                self._apply_windows_update_lock()
                 self.log("[✓] WU persistente: serviços + policy + tarefas de update desativadas", "ok")
-
-        if options.get('disable_defender_notifs', True):
-            if _active('disable_defender_notifs'):
-                self.log("[~] Notificações do Defender já estavam desativadas; pulando.", "info")
-            else:
-                self.run_ps(
-                    '$p = "HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows Defender\\UX Configuration"; '
-                    'If (-Not (Test-Path $p)) { New-Item -Path $p -Force | Out-Null }; '
-                    'Set-ItemProperty -Path $p -Name "Notification_Suppress" -Value 1 -Force',
-                    "Desativar notificações Defender"
-                )
 
         if options.get('disable_core_isolation', False):
             if _active('disable_core_isolation'):
@@ -2355,6 +2678,24 @@ Write-Output "OK"
         self.run_ps(
             'powercfg /setacvalueindex SCHEME_CURRENT SUB_PROCESSOR PROCTHROTTLEMIN 5; '
             'powercfg /setacvalueindex SCHEME_CURRENT SUB_PROCESSOR PROCTHROTTLEMAX 100; '
+            'powercfg /setdcvalueindex SCHEME_CURRENT SUB_PROCESSOR PROCTHROTTLEMIN 5; '
+            'powercfg /setdcvalueindex SCHEME_CURRENT SUB_PROCESSOR PROCTHROTTLEMAX 100; '
+            'powercfg /setacvalueindex SCHEME_CURRENT SUB_PROCESSOR CPMINCORES 0; '
+            'powercfg /setacvalueindex SCHEME_CURRENT SUB_PROCESSOR CPMAXCORES 100; '
+            'powercfg /setdcvalueindex SCHEME_CURRENT SUB_PROCESSOR CPMINCORES 0; '
+            'powercfg /setdcvalueindex SCHEME_CURRENT SUB_PROCESSOR CPMAXCORES 100; '
+            'powercfg /setacvalueindex SCHEME_CURRENT SUB_PROCESSOR PERFBOOSTMODE 1; '
+            'powercfg /setdcvalueindex SCHEME_CURRENT SUB_PROCESSOR PERFBOOSTMODE 1; '
+            'powercfg /setacvalueindex SCHEME_CURRENT SUB_PROCESSOR PERFEPP 50; '
+            'powercfg /setdcvalueindex SCHEME_CURRENT SUB_PROCESSOR PERFEPP 50; '
+            'powercfg /setacvalueindex SCHEME_CURRENT SUB_PROCESSOR IDLEDISABLE 0; '
+            'powercfg /setdcvalueindex SCHEME_CURRENT SUB_PROCESSOR IDLEDISABLE 0; '
+            'powercfg /setacvalueindex SCHEME_CURRENT SUB_PCIEXPRESS ASPM 2; '
+            'powercfg /setacvalueindex SCHEME_CURRENT 2a737441-1930-4402-8d77-b2bebba308a3 48e6b7a6-50f5-4782-a5d4-53bb8f07e226 1; '
+            'powercfg /setacvalueindex SCHEME_CURRENT SUB_DISK DISKIDLE 20; '
+            'powercfg /setdcvalueindex SCHEME_CURRENT SUB_PCIEXPRESS ASPM 2; '
+            'powercfg /setdcvalueindex SCHEME_CURRENT 2a737441-1930-4402-8d77-b2bebba308a3 48e6b7a6-50f5-4782-a5d4-53bb8f07e226 1; '
+            'powercfg /setdcvalueindex SCHEME_CURRENT SUB_DISK DISKIDLE 20; '
             'powercfg /setactive SCHEME_CURRENT',
             "CPU defaults"
         )
@@ -2415,6 +2756,100 @@ Write-Output "OK"
             'foreach ($t in $tasks) { schtasks /Change /TN $t /Enable 2>$null | Out-Null }',
             "Reativar WU"
         )
+
+        self.run_ps(
+            '$pDo = "HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows\\DeliveryOptimization"; '
+            '$pCloud = "HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows\\CloudContent"; '
+            '$pData = "HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows\\DataCollection"; '
+            '$pSystem = "HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows\\System"; '
+            '$pWer = "HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows\\Windows Error Reporting"; '
+            '$pAppPrivacy = "HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows\\AppPrivacy"; '
+            '$pAdv = "HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows\\AdvertisingInfo"; '
+            'if (Test-Path $pDo) { Remove-ItemProperty -Path $pDo -Name "DODownloadMode" -ErrorAction SilentlyContinue }; '
+            'if (Test-Path $pCloud) { Remove-ItemProperty -Path $pCloud -Name "DisableWindowsConsumerFeatures" -ErrorAction SilentlyContinue }; '
+            'if (Test-Path $pCloud) { Remove-ItemProperty -Path $pCloud -Name "DisableCloudOptimizedContent" -ErrorAction SilentlyContinue }; '
+            'if (Test-Path $pCloud) { Remove-ItemProperty -Path $pCloud -Name "DisableTailoredExperiencesWithDiagnosticData" -ErrorAction SilentlyContinue }; '
+            'if (Test-Path $pData) { Remove-ItemProperty -Path $pData -Name "AllowTelemetry" -ErrorAction SilentlyContinue }; '
+            'if (Test-Path $pSystem) { Remove-ItemProperty -Path $pSystem -Name "EnableActivityFeed" -ErrorAction SilentlyContinue }; '
+            'if (Test-Path $pSystem) { Remove-ItemProperty -Path $pSystem -Name "PublishUserActivities" -ErrorAction SilentlyContinue }; '
+            'if (Test-Path $pSystem) { Remove-ItemProperty -Path $pSystem -Name "UploadUserActivities" -ErrorAction SilentlyContinue }; '
+            'if (Test-Path $pWer) { Remove-ItemProperty -Path $pWer -Name "Disabled" -ErrorAction SilentlyContinue }; '
+            'if (Test-Path $pAppPrivacy) { Remove-ItemProperty -Path $pAppPrivacy -Name "LetAppsRunInBackground" -ErrorAction SilentlyContinue }; '
+            'if (Test-Path $pAdv) { Remove-ItemProperty -Path $pAdv -Name "DisabledByGroupPolicy" -ErrorAction SilentlyContinue }',
+            "Reverter políticas de background"
+        )
+
+        self.run_ps(
+            '$patterns = @("onedrive","copilot","widgets"); '
+            '$runPairs = @( '
+            '  @("HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Run","HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\StartupApproved\\Run"), '
+            '  @("HKLM:\\Software\\Microsoft\\Windows\\CurrentVersion\\Run","HKLM:\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\StartupApproved\\Run"), '
+            '  @("HKLM:\\Software\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Run","HKLM:\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\StartupApproved\\Run32") '
+            '); '
+            '$enabled = [byte[]](2,0,0,0,0,0,0,0,0,0,0,0); '
+            'foreach ($pair in $runPairs) { '
+            '  $runPath = $pair[0]; $approvedPath = $pair[1]; '
+            '  if (-not (Test-Path $runPath) -or -not (Test-Path $approvedPath)) { continue }; '
+            '  $vals = (Get-ItemProperty -Path $runPath -ErrorAction SilentlyContinue).PSObject.Properties | '
+            '    Where-Object { $_.Name -notin @("PSPath","PSParentPath","PSChildName","PSDrive","PSProvider") }; '
+            '  foreach ($v in $vals) { '
+            '    $blob = (([string]$v.Name) + " " + ([string]$v.Value)).ToLower(); '
+            '    $hit = $false; '
+            '    foreach ($p in $patterns) { if ($blob.Contains($p)) { $hit = $true; break } }; '
+            '    if ($hit) { Set-ItemProperty -Path $approvedPath -Name $v.Name -Type Binary -Value $enabled -Force -ErrorAction SilentlyContinue } '
+            '  } '
+            '}',
+            "Reverter startup trim"
+        )
+
+        self.run_ps(
+            '$tasks = @( '
+            '"\\Microsoft\\Windows\\Application Experience\\Microsoft Compatibility Appraiser", '
+            '"\\Microsoft\\Windows\\Application Experience\\ProgramDataUpdater", '
+            '"\\Microsoft\\Windows\\Autochk\\Proxy", '
+            '"\\Microsoft\\Windows\\Customer Experience Improvement Program\\Consolidator", '
+            '"\\Microsoft\\Windows\\Customer Experience Improvement Program\\KernelCeipTask", '
+            '"\\Microsoft\\Windows\\Customer Experience Improvement Program\\UsbCeip", '
+            '"\\Microsoft\\Windows\\DiskDiagnostic\\Microsoft-Windows-DiskDiagnosticDataCollector", '
+            '"\\Microsoft\\Windows\\Power Efficiency Diagnostics\\AnalyzeSystem" '
+            '); '
+            'foreach ($t in $tasks) { schtasks /Change /TN $t /Enable 2>$null | Out-Null }',
+            "Reverter tarefas de diagnóstico"
+        )
+
+        self.run_ps(
+            '$features = @("Microsoft-Hyper-V-All","Containers-DisposableClientVM","VirtualMachinePlatform","Microsoft-Windows-Subsystem-Linux"); '
+            'foreach ($f in $features) { '
+            '  try { dism.exe /Online /Enable-Feature /FeatureName:$f /All /NoRestart | Out-Null } catch {} '
+            '}',
+            "Reverter optional features"
+        )
+
+        self.run_ps(
+            'Get-NetAdapter -Physical -ErrorAction SilentlyContinue | '
+            'Where-Object {$_.Status -eq "Up"} | ForEach-Object { '
+            '  try { Set-NetAdapterPowerManagement -Name $_.Name -AllowComputerToTurnOffDevice Enabled -NoRestart -ErrorAction SilentlyContinue } catch {}; '
+            '  try { Set-NetAdapterPowerManagement -Name $_.Name -WakeOnMagicPacket Enabled -NoRestart -ErrorAction SilentlyContinue } catch {}; '
+            '  try { Set-NetAdapterPowerManagement -Name $_.Name -WakeOnPattern Enabled -NoRestart -ErrorAction SilentlyContinue } catch {} '
+            '}',
+            "Reverter energia NIC"
+        )
+
+        self.run_ps(r'''
+$wordPad = Get-WindowsCapability -Online | Where-Object { $_.Name -like 'Microsoft.Windows.WordPad*' } | Select-Object -First 1
+if ($wordPad -and $wordPad.State -ne 'Installed') {
+    try { Add-WindowsCapability -Online -Name $wordPad.Name -ErrorAction SilentlyContinue | Out-Null } catch {}
+}
+
+$p = "HKLM:\SYSTEM\CurrentControlSet\Control\Terminal Server"
+if (Test-Path $p) {
+    Remove-ItemProperty -Path $p -Name "fDenyTSConnections" -ErrorAction SilentlyContinue
+    Remove-ItemProperty -Path $p -Name "fAllowToGetHelp" -ErrorAction SilentlyContinue
+}
+
+try { netsh advfirewall firewall set rule group="remote desktop" new enable=Yes | Out-Null } catch {}
+try { netsh advfirewall firewall set rule group="remote assistance" new enable=Yes | Out-Null } catch {}
+''', "Reverter legacy components")
         self.progress(68)
 
         # 4) Padrões de segurança/serviços
@@ -2436,31 +2871,35 @@ Write-Output "OK"
         # Limpar marcadores persistidos dos módulos após reversão global bem-sucedida.
         self.set_state_flags({
             'perf_power': False,
+            'perf_power_delivery': False,
             'remove_bloatware': False,
             'disable_services': False,
             'perf_graphics': False,
             'force_hags': False,
             'perf_input': False,
-            'perf_runtime_priority': False,
             'perf_network': False,
+            'perf_timer': False,
             'perf_nic': False,
             'perf_tcp_latency': False,
             'perf_kernel_sched': False,
             'perf_mpo_fix': False,
             'perf_storage': False,
+            'perf_bg_policies': False,
+            'perf_startup': False,
+            'perf_diag_tasks': False,
+            'perf_optional_features': False,
+            'perf_nic_power': False,
+            'perf_legacy_components': False,
             'perf_visuals': False,
-            'perf_stability': False,
             'disable_wu': False,
             'disable_core_isolation': False,
             'disable_spooler': False,
             'disable_defender': False,
-            'disable_defender_notifs': False,
         })
 
         self.progress(100)
         self.log("[✓] Reversão global aplicada. Reinicie para efetivar todos os ajustes.", "ok")
         self.log("═" * 55, "sep")
-
 # ─── Main GUI ─────────────────────────────────────────────────────────────────
 class ApexOptimizerApp:
     def __init__(self, root: tk.Tk):
@@ -2472,7 +2911,6 @@ class ApexOptimizerApp:
         self.root.resizable(True, True)
 
         # Barra de janela personalizada (remove moldura branca nativa do Windows).
-        self._window_drag_anchor = None
         self._window_start_xy = None
         self._window_restore_geometry = "1080x700"
         self._window_is_maximized = False
@@ -2512,8 +2950,7 @@ class ApexOptimizerApp:
             self.root.bind('<FocusOut>', self._on_root_focus_out, add='+')
 
         self._set_icon()
-        if platform.system() == 'Windows':
-            self.root.after_idle(self._apply_windows_window_style)
+        self.root.after_idle(self._apply_windows_window_style)
         self._hw = {}
         self._ai_analyzer = AIAnalyzer()
         self._ai_profile = {}
@@ -2797,7 +3234,6 @@ AAAAQwAABgDAIBAIBgNAgEAgIBAIBgMAgEAgIBAIBgMAgEAgIBAIBgMAgAAAAAAAAA==
         dialog.withdraw()
         dialog.transient(self.root)
         if ask:
-            # Perguntas ficam sem chrome nativa: sem botões de fechar/minimizar.
             dialog.overrideredirect(True)
         dialog.resizable(False, False)
         dialog.configure(bg=BG2)
@@ -2809,24 +3245,23 @@ AAAAQwAABgDAIBAIBgNAgEAgIBAIBgMAgEAgIBAIBgMAgEAgIBAIBgMAgAAAAAAAAA==
             pass
 
         palette = {
-            'info': {'chip': '#1f6feb', 'chip_text': '#dbe9ff', 'title': WHITE},
+            'info': {'chip': '#b4232f', 'chip_text': '#ffd7dc', 'title': WHITE},
             'warning': {'chip': '#c28f00', 'chip_text': '#fff0bf', 'title': YELLOW},
             'error': {'chip': '#b4232f', 'chip_text': '#ffd7dc', 'title': '#ff8f9d'},
             'question': {'chip': RED, 'chip_text': '#ffd7dc', 'title': WHITE},
         }
         style = palette.get('question' if ask else kind, palette['info'])
 
-        shell = tk.Frame(dialog, bg='#0c0f16', bd=1, highlightthickness=1,
-                         highlightbackground='#283247', highlightcolor=RED)
+        shell = tk.Frame(dialog, bg='#0b0b0e', bd=1, highlightthickness=1,
+                         highlightbackground='#4a1e28', highlightcolor=RED)
         shell.pack(fill='both', expand=True)
 
         tk.Frame(shell, bg=RED, height=2).pack(fill='x')
 
-        header = tk.Frame(shell, bg='#0f1522')
+        header = tk.Frame(shell, bg='#121216')
         header.pack(fill='x', padx=12, pady=(10, 8))
 
         if ask:
-            # Permite arrastar o modal de pergunta mesmo sem barra nativa.
             drag = {'x': 0, 'y': 0}
 
             def _drag_start(evt):
@@ -2841,7 +3276,7 @@ AAAAQwAABgDAIBAIBgNAgEAgIBAIBgMAgEAgIBAIBgMAgEAgIBAIBgMAgAAAAAAAAA==
             header.bind('<ButtonPress-1>', _drag_start)
             header.bind('<B1-Motion>', _drag_move)
 
-        left = tk.Frame(header, bg='#0f1522')
+        left = tk.Frame(header, bg='#121216')
         left.pack(side='left', fill='x', expand=True)
 
         chip = tk.Label(left, text='PERGUNTA' if ask else kind.upper(),
@@ -2849,12 +3284,12 @@ AAAAQwAABgDAIBAIBgNAgEAgIBAIBgMAgEAgIBAIBgMAgEAgIBAIBgMAgAAAAAAAAA==
                         padx=8, pady=2)
         chip.pack(anchor='w')
 
-        tk.Label(left, text=title, font=('Segoe UI Semibold', 13), fg=style['title'], bg='#0f1522').pack(anchor='w', pady=(7, 0))
+        tk.Label(left, text=title, font=('Segoe UI Semibold', 13), fg=style['title'], bg='#121216').pack(anchor='w', pady=(7, 0))
 
         if self._dialog_logo_img is not None:
-            tk.Label(header, image=self._dialog_logo_img, bg='#0f1522').pack(side='right', anchor='ne')
+            tk.Label(header, image=self._dialog_logo_img, bg='#121216').pack(side='right', anchor='ne')
 
-        body = tk.Frame(shell, bg='#101624')
+        body = tk.Frame(shell, bg='#15161b')
         body.pack(fill='both', expand=True, padx=12, pady=(0, 8))
 
         tk.Label(
@@ -2862,7 +3297,7 @@ AAAAQwAABgDAIBAIBgNAgEAgIBAIBgMAgEAgIBAIBgMAgEAgIBAIBgMAgAAAAAAAAA==
             text=message,
             font=('Segoe UI', 11),
             fg=WHITE,
-            bg='#101624',
+            bg='#15161b',
             justify='left',
             anchor='nw',
             wraplength=600,
@@ -2870,7 +3305,7 @@ AAAAQwAABgDAIBAIBgNAgEAgIBAIBgMAgEAgIBAIBgMAgEAgIBAIBgMAgAAAAAAAAA==
             pady=10
         ).pack(fill='both', expand=True)
 
-        actions = tk.Frame(shell, bg='#0f1522')
+        actions = tk.Frame(shell, bg='#121216')
         actions.pack(fill='x', padx=12, pady=(0, 10))
 
         result = {'value': False}
@@ -2886,8 +3321,8 @@ AAAAQwAABgDAIBAIBgNAgEAgIBAIBgMAgEAgIBAIBgMAgEAgIBAIBgMAgAAAAAAAAA==
         if ask:
             btn_no = tk.Button(
                 actions, text='Cancelar', command=lambda: _close_with(False),
-                font=('Segoe UI Semibold', 10), fg=WHITE, bg='#252d3c',
-                activebackground='#2f394c', activeforeground=WHITE,
+                font=('Segoe UI Semibold', 10), fg=WHITE, bg='#2d2e35',
+                activebackground='#3a3b44', activeforeground=WHITE,
                 relief='flat', bd=0, padx=18, pady=7, cursor='hand2'
             )
             btn_no.pack(side='right', padx=(8, 0))
@@ -3028,8 +3463,8 @@ AAAAQwAABgDAIBAIBgNAgEAgIBAIBgMAgEAgIBAIBgMAgEAgIBAIBgMAgAAAAAAAAA==
             compound='center',
             font=("Segoe UI Semibold", 11),
             bg=chrome_bg,
-            fg="#bfc9dc",
-            activebackground="#1f2737",
+            fg="#d2d4db",
+            activebackground="#2a2b33",
             activeforeground=WHITE,
             relief='flat',
             bd=0,
@@ -3055,8 +3490,8 @@ AAAAQwAABgDAIBAIBgNAgEAgIBAIBgMAgEAgIBAIBgMAgEAgIBAIBgMAgAAAAAAAAA==
             compound='center',
             font=("Segoe UI Semibold", 10),
             bg=chrome_bg,
-            fg="#bfc9dc",
-            activebackground="#1f2737",
+            fg="#d2d4db",
+            activebackground="#2a2b33",
             activeforeground=WHITE,
             relief='flat',
             bd=0,
@@ -3095,8 +3530,8 @@ AAAAQwAABgDAIBAIBgNAgEAgIBAIBgMAgEAgIBAIBgMAgEAgIBAIBgMAgAAAAAAAAA==
         )
         self._btn_win_close.pack(fill='both', expand=True)
 
-        self._bind_window_button_fx(self._btn_win_min, min_wrap, min_glow, chrome_bg, "#171f2d", "#bfc9dc", WHITE, "#ff4f66")
-        self._bind_window_button_fx(self._btn_win_max, max_wrap, max_glow, chrome_bg, "#171f2d", "#bfc9dc", WHITE, "#ff4f66")
+        self._bind_window_button_fx(self._btn_win_min, min_wrap, min_glow, chrome_bg, "#2a2b33", "#d2d4db", WHITE, "#ff4f66")
+        self._bind_window_button_fx(self._btn_win_max, max_wrap, max_glow, chrome_bg, "#2a2b33", "#d2d4db", WHITE, "#ff4f66")
         self._bind_window_button_fx(self._btn_win_close, close_wrap, close_glow, chrome_bg, "#2a1016", "#ff9aa6", WHITE, "#ff4f66", is_close=True)
         self._set_max_button_visual()
 
@@ -3166,72 +3601,25 @@ AAAAQwAABgDAIBAIBgNAgEAgIBAIBgMAgEAgIBAIBgMAgEAgIBAIBgMAgAAAAAAAAA==
         self._last_drag_xy = None
         self._last_drag_ts = 0.0
 
-    def _trigger_snap_feedback(self, mode):
-        self._play_snap_sound(mode)
-        self._flash_chrome_feedback(mode)
-
-    def _play_snap_sound(self, mode):
-        if (not self._ui_sound_enabled) or platform.system() != 'Windows' or winsound is None:
-            return
-
-        try:
-            # Topo usa um alias ligeiramente mais "confirmação"; lados, um toque suave.
-            alias_name = "SystemAsterisk" if mode == 'top' else "SystemQuestion"
-            flags = winsound.SND_ALIAS | winsound.SND_ASYNC | winsound.SND_NODEFAULT
-            winsound.PlaySound(alias_name, flags)
-        except:
-            pass
-
-    def _flash_chrome_feedback(self, mode):
-        if self._window_chrome_line is None:
-            return
-
-        if self._window_feedback_job is not None:
-            try:
-                self.root.after_cancel(self._window_feedback_job)
-            except:
-                pass
-            self._window_feedback_job = None
-
-        base = "#1b2231"
-        accent = "#ff5a6e" if mode == 'top' else "#ff6a1f"
-        self._window_feedback_phase = 0
-
-        def _tick():
-            pulse = self._window_feedback_phase
-            if pulse >= 6:
-                try:
-                    self._window_chrome_line.configure(bg=base)
-                except:
-                    pass
-                self._window_feedback_job = None
-                return
-
-            col = accent if (pulse % 2 == 0) else base
-            try:
-                self._window_chrome_line.configure(bg=col)
-            except:
-                self._window_feedback_job = None
-                return
-
-            self._window_feedback_phase += 1
-            self._window_feedback_job = self.root.after(55, _tick)
-
-        _tick()
-
     def _update_snap_preview(self, event):
-        if not self._window_drag_anchor:
+        if self._window_is_maximized:
             self._hide_snap_preview()
             return
 
-        wx, wy, ww, _ = self._get_workarea_rect()
-        edge = 12
+        try:
+            sw = int(self.root.winfo_screenwidth() or 0)
+            sh = int(self.root.winfo_screenheight() or 0)
+        except:
+            sw, sh = 0, 0
+
+        edge = 34
         mode = None
-        if event.y_root <= (wy + edge):
+
+        if event.y_root <= edge:
             mode = 'top'
-        elif event.x_root <= (wx + edge):
+        elif event.x_root <= edge:
             mode = 'left'
-        elif event.x_root >= (wx + ww - edge):
+        elif sw > 0 and event.x_root >= (sw - edge):
             mode = 'right'
 
         if mode == self._snap_preview_mode:
@@ -3240,6 +3628,68 @@ AAAAQwAABgDAIBAIBgNAgEAgIBAIBgMAgEAgIBAIBgMAgEAgIBAIBgMAgAAAAAAAAA==
             self._hide_snap_preview()
             return
         self._show_snap_preview(mode)
+
+    def _create_scrollable_page(self, key):
+        page = tk.Frame(self.content_frame, bg=BG2)
+        self.pages[key] = page
+
+        host = tk.Frame(page, bg=BG2)
+        host.pack(fill='both', expand=True)
+
+        canvas = tk.Canvas(host, bg=BG2, bd=0, highlightthickness=0)
+        scroll = tk.Scrollbar(host, orient='vertical', width=14, command=canvas.yview)
+        canvas.configure(yscrollcommand=scroll.set)
+
+        canvas.pack(side='left', fill='both', expand=True)
+        scroll.pack(side='right', fill='y')
+
+        inner = tk.Frame(canvas, bg=BG2)
+        inner_window = canvas.create_window((0, 0), window=inner, anchor='nw')
+
+        def _on_inner_config(_evt):
+            try:
+                canvas.configure(scrollregion=canvas.bbox('all'))
+            except:
+                pass
+
+        def _on_canvas_config(evt):
+            try:
+                canvas.itemconfigure(inner_window, width=evt.width)
+            except:
+                pass
+
+        def _on_wheel(evt):
+            try:
+                steps = self._mousewheel_steps(evt)
+                if steps:
+                    canvas.yview_scroll(steps, 'units')
+                    return 'break'
+            except:
+                pass
+
+        def _bind_wheel_recursive(widget):
+            if getattr(widget, '_apex_skip_page_wheel', False):
+                return
+            try:
+                widget.bind('<MouseWheel>', _on_wheel)
+            except:
+                pass
+            try:
+                for child in widget.winfo_children():
+                    _bind_wheel_recursive(child)
+            except:
+                pass
+
+        def _refresh_wheel_bindings(_evt=None):
+            _bind_wheel_recursive(inner)
+            _bind_wheel_recursive(canvas)
+
+        inner.bind('<Configure>', _on_inner_config)
+        inner.bind('<Configure>', _refresh_wheel_bindings, add='+')
+        canvas.bind('<Configure>', _on_canvas_config)
+        self.root.after(80, _refresh_wheel_bindings)
+
+        return page, inner
 
     def _show_snap_preview(self, mode):
         if mode not in ('top', 'left', 'right'):
@@ -3781,8 +4231,16 @@ function Get-RegValue($Path, $Name, $Default) {
     try { return (Get-ItemProperty -Path $Path -Name $Name -ErrorAction Stop).$Name } catch { return $Default }
 }
 
+$statePath = "HKLM:\SOFTWARE\ApexOptimizer\State"
+$stateOwner = [string](Get-RegValue $statePath "__owner" "")
+$currentOwner = (($env:COMPUTERNAME + "|" + $env:USERNAME).ToLower())
+$stateTrusted = ($stateOwner -ne "") -and ($stateOwner -eq $currentOwner)
+$trustAny = [string]$env:APPEX_TRUST_STATE_ANY_MACHINE
+if ($trustAny -match '^(1|true|yes|on)$') { $stateTrusted = $true }
+
 function Get-StateValue($Name) {
-    try { return [int](Get-ItemProperty -Path "HKLM:\SOFTWARE\ApexOptimizer\State" -Name $Name -ErrorAction Stop).$Name } catch { return -1 }
+    if (-not $stateTrusted) { return -1 }
+    try { return [int](Get-ItemProperty -Path $statePath -Name $Name -ErrorAction Stop).$Name } catch { return -1 }
 }
 
 $gamesPath = "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Multimedia\SystemProfile\Tasks\Games"
@@ -3798,13 +4256,14 @@ $force_hags = ($hags -eq 2)
 $mouseSpeed = [string](Get-RegValue "HKCU:\Control Panel\Mouse" "MouseSpeed" "1")
 $mouseT1 = [string](Get-RegValue "HKCU:\Control Panel\Mouse" "MouseThreshold1" "1")
 $mouseT2 = [string](Get-RegValue "HKCU:\Control Panel\Mouse" "MouseThreshold2" "1")
+$mouseKeysFlags = [string](Get-RegValue "HKCU:\Control Panel\Accessibility\MouseKeys" "Flags" "62")
 $gm1 = [int](Get-RegValue "HKCU:\Software\Microsoft\GameBar" "AutoGameModeEnabled" 0)
 $gm2 = [int](Get-RegValue "HKCU:\Software\Microsoft\GameBar" "AllowAutoGameMode" 0)
 $gdvr = [int](Get-RegValue "HKCU:\System\GameConfigStore" "GameDVR_Enabled" 1)
 $allowGameDvrA = [int](Get-RegValue "HKLM:\SOFTWARE\Policies\Microsoft\Windows\GameDVR" "AllowGameDVR" -1)
 $allowGameDvrB = [int](Get-RegValue "HKLM:\SOFTWARE\Policies\Microsoft\Windows\GameDVR" "AllowgameDVR" -1)
 $allowGameDvr = if ($allowGameDvrA -ne -1) { $allowGameDvrA } elseif ($allowGameDvrB -ne -1) { $allowGameDvrB } else { -1 }
-$perf_input = ($mouseSpeed -eq "0") -and ($mouseT1 -eq "0") -and ($mouseT2 -eq "0") -and ($gm1 -eq 1) -and ($gm2 -eq 1) -and ($gdvr -eq 0) -and ($allowGameDvr -eq 0)
+$perf_input = ($mouseKeysFlags -eq "62") -and ($mouseSpeed -eq "0") -and ($mouseT1 -eq "0") -and ($mouseT2 -eq "0") -and ($gm1 -eq 1) -and ($gm2 -eq 1) -and ($gdvr -eq 0) -and ($allowGameDvr -eq 0)
 
 $netPath = "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Multimedia\SystemProfile"
 $nti = [uint32](Get-RegValue $netPath "NetworkThrottlingIndex" 0)
@@ -3837,15 +4296,171 @@ $fsa = (fsutil behavior query disablelastaccess 2>$null | Out-String)
 $fsaOk = ($fsa -match "\b1\b") -or ($fsa -match "Disabled") -or ($fsa -match "desativ")
 $perf_storage = $fsaOk -and ($largeCache -eq 0)
 
+$doMode = [int](Get-RegValue "HKLM:\SOFTWARE\Policies\Microsoft\Windows\DeliveryOptimization" "DODownloadMode" -1)
+$cloudA = [int](Get-RegValue "HKLM:\SOFTWARE\Policies\Microsoft\Windows\CloudContent" "DisableWindowsConsumerFeatures" 0)
+$cloudB = [int](Get-RegValue "HKLM:\SOFTWARE\Policies\Microsoft\Windows\CloudContent" "DisableCloudOptimizedContent" 1)
+$cloudC = [int](Get-RegValue "HKLM:\SOFTWARE\Policies\Microsoft\Windows\CloudContent" "DisableTailoredExperiencesWithDiagnosticData" 1)
+$telemetry = [int](Get-RegValue "HKLM:\SOFTWARE\Policies\Microsoft\Windows\DataCollection" "AllowTelemetry" 3)
+$actFeed = [int](Get-RegValue "HKLM:\SOFTWARE\Policies\Microsoft\Windows\System" "EnableActivityFeed" 1)
+$actPub = [int](Get-RegValue "HKLM:\SOFTWARE\Policies\Microsoft\Windows\System" "PublishUserActivities" 1)
+$actUpload = [int](Get-RegValue "HKLM:\SOFTWARE\Policies\Microsoft\Windows\System" "UploadUserActivities" 1)
+$werDis = [int](Get-RegValue "HKLM:\SOFTWARE\Policies\Microsoft\Windows\Windows Error Reporting" "Disabled" 0)
+$bgPolicy = [int](Get-RegValue "HKLM:\SOFTWARE\Policies\Microsoft\Windows\AppPrivacy" "LetAppsRunInBackground" -1)
+$advPolicy = [int](Get-RegValue "HKLM:\SOFTWARE\Policies\Microsoft\Windows\AdvertisingInfo" "DisabledByGroupPolicy" 0)
+$perf_bg_policies = ($doMode -eq 0) -and ($cloudA -eq 1) -and ($cloudB -eq 1) -and ($cloudC -eq 1) -and ($telemetry -eq 0) -and ($actFeed -eq 0) -and ($actPub -eq 0) -and ($actUpload -eq 0) -and ($werDis -eq 1) -and ($bgPolicy -eq 2) -and ($advPolicy -eq 1)
+
+$perf_startup = $false
+try {
+    $perf_startup = $true
+    $patterns = @("onedrive","copilot","widgets")
+    $runPairs = @(
+        @("HKCU:\Software\Microsoft\Windows\CurrentVersion\Run", "HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run"),
+        @("HKLM:\Software\Microsoft\Windows\CurrentVersion\Run", "HKLM:\Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run"),
+        @("HKLM:\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Run", "HKLM:\Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run32")
+    )
+
+    foreach ($pair in $runPairs) {
+        $runPath = $pair[0]
+        $approvedPath = $pair[1]
+        if (-not (Test-Path $runPath) -or -not (Test-Path $approvedPath)) { continue }
+        $vals = (Get-ItemProperty -Path $runPath -ErrorAction SilentlyContinue).PSObject.Properties |
+            Where-Object { $_.Name -notin @("PSPath","PSParentPath","PSChildName","PSDrive","PSProvider") }
+        foreach ($v in $vals) {
+            $blob = (([string]$v.Name) + " " + ([string]$v.Value)).ToLower()
+            $hit = $false
+            foreach ($p in $patterns) { if ($blob.Contains($p)) { $hit = $true; break } }
+            if (-not $hit) { continue }
+            try {
+                $bin = (Get-ItemProperty -Path $approvedPath -Name $v.Name -ErrorAction Stop).$($v.Name)
+                if ($null -eq $bin -or $bin.Length -eq 0 -or [int]$bin[0] -eq 2) { $perf_startup = $false; break }
+            } catch {
+                $perf_startup = $false
+                break
+            }
+        }
+        if (-not $perf_startup) { break }
+    }
+} catch {
+    $perf_startup = $false
+}
+
+$perf_diag_tasks = $true
+try {
+    $diagTasks = @(
+        "\Microsoft\Windows\Application Experience\Microsoft Compatibility Appraiser",
+        "\Microsoft\Windows\Application Experience\ProgramDataUpdater",
+        "\Microsoft\Windows\Autochk\Proxy",
+        "\Microsoft\Windows\Customer Experience Improvement Program\Consolidator",
+        "\Microsoft\Windows\Customer Experience Improvement Program\KernelCeipTask",
+        "\Microsoft\Windows\Customer Experience Improvement Program\UsbCeip",
+        "\Microsoft\Windows\DiskDiagnostic\Microsoft-Windows-DiskDiagnosticDataCollector",
+        "\Microsoft\Windows\Power Efficiency Diagnostics\AnalyzeSystem"
+    )
+    foreach ($t in $diagTasks) {
+        $q = (schtasks /Query /TN $t /FO LIST /V 2>$null | Out-String)
+        if (-not $q) { continue }
+        if ($q -notmatch '(?i)disabled|desabilitado') { $perf_diag_tasks = $false; break }
+    }
+} catch {
+    $perf_diag_tasks = $false
+}
+
+$perf_optional_features = $true
+try {
+    $featureTargets = @("Microsoft-Hyper-V-All","Containers-DisposableClientVM","VirtualMachinePlatform","Microsoft-Windows-Subsystem-Linux")
+    foreach ($f in $featureTargets) {
+        try {
+            $row = Get-WindowsOptionalFeature -Online -FeatureName $f -ErrorAction Stop
+            if ($null -ne $row -and ([string]$row.State) -match 'Enabled') { $perf_optional_features = $false; break }
+        } catch {}
+    }
+} catch {
+    $perf_optional_features = $false
+}
+
+$perf_nic_power = $false
+try {
+    $adaptersPm = @(Get-NetAdapter -Physical -ErrorAction Stop | Where-Object { $_.Status -eq "Up" })
+    if ($adaptersPm.Count -gt 0) {
+        $allNicPowerOk = $true
+        foreach ($a in $adaptersPm) {
+            try {
+                $pm = Get-NetAdapterPowerManagement -Name $a.Name -ErrorAction Stop
+                $allowTxt = [string]$pm.AllowComputerToTurnOffDevice
+                if ($allowTxt -notmatch '(?i)disabled|false|0') { $allNicPowerOk = $false; break }
+            } catch {
+                $allNicPowerOk = $false
+                break
+            }
+        }
+        $perf_nic_power = $allNicPowerOk
+    }
+} catch {
+    $perf_nic_power = $false
+}
+
+$perf_legacy_components = $false
+try {
+    $legacyOk = $true
+    $wordPad = Get-WindowsCapability -Online -ErrorAction SilentlyContinue | Where-Object { $_.Name -like 'Microsoft.Windows.WordPad*' } | Select-Object -First 1
+    if ($wordPad -and $wordPad.State -eq 'Installed') { $legacyOk = $false }
+
+    $termServer = [int](Get-RegValue "HKLM:\SYSTEM\CurrentControlSet\Control\Terminal Server" "fDenyTSConnections" 0)
+    if ($termServer -ne 1) { $legacyOk = $false }
+
+    $perf_legacy_components = $legacyOk
+} catch {
+    $perf_legacy_components = $false
+}
+
+$bcd = (bcdedit /enum {current} 2>$null | Out-String)
+$perf_timer = ($bcd -match '(?i)disabledynamictick\s+Yes') -and ($bcd -notmatch '(?i)useplatformclock\s+Yes')
+
 $activeScheme = (powercfg /GETACTIVESCHEME 2>$null | Out-String)
-$isPerfPlan = $activeScheme -match "Ultimate Performance|Desempenho Máximo|High performance|Alto desempenho"
+$isPerfPlan = $activeScheme -match "Ultimate Performance|Desempenho Máximo|High performance|Alto desempenho|APPEX OPTIMIZER"
 $qMin = (powercfg /query scheme_current sub_processor PROCTHROTTLEMIN 2>$null | Out-String)
 $qMax = (powercfg /query scheme_current sub_processor PROCTHROTTLEMAX 2>$null | Out-String)
-$minOk = $false
-$maxOk = $false
-if ($qMin -match "Current AC Power Setting Index:\s*0x([0-9a-fA-F]+)") { $minOk = ([Convert]::ToInt32($Matches[1],16) -eq 100) }
-if ($qMax -match "Current AC Power Setting Index:\s*0x([0-9a-fA-F]+)") { $maxOk = ([Convert]::ToInt32($Matches[1],16) -eq 100) }
-$perf_power = $isPerfPlan -and $minOk -and $maxOk
+$qBoost = (powercfg /query scheme_current sub_processor PERFBOOSTMODE 2>$null | Out-String)
+$qEpp = (powercfg /query scheme_current sub_processor PERFEPP 2>$null | Out-String)
+$qIdleDisable = (powercfg /query scheme_current sub_processor IDLEDISABLE 2>$null | Out-String)
+$minAcOk = $false
+$minDcOk = $false
+$maxAcOk = $false
+$maxDcOk = $false
+$boostAcOk = $true
+$boostDcOk = $true
+$eppAcOk = $true
+$eppDcOk = $true
+$idleDisableAcOk = $true
+$idleDisableDcOk = $true
+if ($qMin -match "Current AC Power Setting Index:\s*0x([0-9a-fA-F]+)") { $minAcOk = ([Convert]::ToInt32($Matches[1],16) -eq 100) }
+if ($qMin -match "Current DC Power Setting Index:\s*0x([0-9a-fA-F]+)") { $minDcOk = ([Convert]::ToInt32($Matches[1],16) -eq 100) }
+if ($qMax -match "Current AC Power Setting Index:\s*0x([0-9a-fA-F]+)") { $maxAcOk = ([Convert]::ToInt32($Matches[1],16) -eq 100) }
+if ($qMax -match "Current DC Power Setting Index:\s*0x([0-9a-fA-F]+)") { $maxDcOk = ([Convert]::ToInt32($Matches[1],16) -eq 100) }
+if ($qBoost -match "Current AC Power Setting Index:\s*0x([0-9a-fA-F]+)") { $boostAcOk = ([Convert]::ToInt32($Matches[1],16) -eq 2) }
+if ($qBoost -match "Current DC Power Setting Index:\s*0x([0-9a-fA-F]+)") { $boostDcOk = ([Convert]::ToInt32($Matches[1],16) -eq 2) }
+if ($qEpp -match "Current AC Power Setting Index:\s*0x([0-9a-fA-F]+)") { $eppAcOk = ([Convert]::ToInt32($Matches[1],16) -eq 0) }
+if ($qEpp -match "Current DC Power Setting Index:\s*0x([0-9a-fA-F]+)") { $eppDcOk = ([Convert]::ToInt32($Matches[1],16) -eq 0) }
+if ($qIdleDisable -match "Current AC Power Setting Index:\s*0x([0-9a-fA-F]+)") { $idleDisableAcOk = ([Convert]::ToInt32($Matches[1],16) -eq 1) }
+if ($qIdleDisable -match "Current DC Power Setting Index:\s*0x([0-9a-fA-F]+)") { $idleDisableDcOk = ([Convert]::ToInt32($Matches[1],16) -eq 1) }
+$perf_power = $isPerfPlan -and $minAcOk -and $minDcOk -and $maxAcOk -and $maxDcOk -and $boostAcOk -and $boostDcOk -and $eppAcOk -and $eppDcOk -and $idleDisableAcOk -and $idleDisableDcOk
+
+$qAspm = (powercfg /query scheme_current sub_pciexpress ASPM 2>$null | Out-String)
+$qUsb = (powercfg /query scheme_current 2a737441-1930-4402-8d77-b2bebba308a3 48e6b7a6-50f5-4782-a5d4-53bb8f07e226 2>$null | Out-String)
+$qDisk = (powercfg /query scheme_current sub_disk diskidle 2>$null | Out-String)
+$aspmAcOk = $true
+$aspmDcOk = $true
+$usbAcOk = $true
+$usbDcOk = $true
+$diskAcOk = $true
+$diskDcOk = $true
+if ($qAspm -match "Current AC Power Setting Index:\s*0x([0-9a-fA-F]+)") { $aspmAcOk = ([Convert]::ToInt32($Matches[1],16) -eq 0) }
+if ($qAspm -match "Current DC Power Setting Index:\s*0x([0-9a-fA-F]+)") { $aspmDcOk = ([Convert]::ToInt32($Matches[1],16) -eq 0) }
+if ($qUsb -match "Current AC Power Setting Index:\s*0x([0-9a-fA-F]+)") { $usbAcOk = ([Convert]::ToInt32($Matches[1],16) -eq 0) }
+if ($qUsb -match "Current DC Power Setting Index:\s*0x([0-9a-fA-F]+)") { $usbDcOk = ([Convert]::ToInt32($Matches[1],16) -eq 0) }
+if ($qDisk -match "Current AC Power Setting Index:\s*0x([0-9a-fA-F]+)") { $diskAcOk = ([Convert]::ToInt32($Matches[1],16) -eq 0) }
+if ($qDisk -match "Current DC Power Setting Index:\s*0x([0-9a-fA-F]+)") { $diskDcOk = ([Convert]::ToInt32($Matches[1],16) -eq 0) }
+$perf_power_delivery = $aspmAcOk -and $aspmDcOk -and $usbAcOk -and $usbDcOk -and $diskAcOk -and $diskDcOk
 
 $wuPol = [int](Get-RegValue "HKLM:\SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate\AU" "NoAutoUpdate" 0)
 $wuUx = [int](Get-RegValue "HKLM:\SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate" "SetDisableUXWUAccess" 0)
@@ -3872,8 +4487,124 @@ $perf_runtime_priority = $false
 $perf_nic = $false
 $perf_stability = $false
 
+# Verificação live de bloatware removido (independente de flags persistidas).
+try {
+    $bloatTargets = @(
+        "Microsoft.XboxApp",
+        "Microsoft.XboxGameOverlay",
+        "Microsoft.XboxGamingOverlay",
+        "Microsoft.XboxIdentityProvider",
+        "Clipchamp.Clipchamp",
+        "Microsoft.SkypeApp",
+        "Microsoft.BingNews",
+        "Microsoft.BingWeather",
+        "Microsoft.BingFinance",
+        "Microsoft.BingSports",
+        "Microsoft.BingSearch",
+        "Microsoft.ZuneMusic",
+        "Microsoft.ZuneVideo",
+        "Microsoft.People",
+        "Microsoft.WindowsMaps",
+        "Microsoft.WindowsAlarms",
+        "Microsoft.WindowsSoundRecorder",
+        "Microsoft.GetHelp",
+        "Microsoft.Getstarted",
+        "Microsoft.Paint",
+        "Microsoft.OutlookForWindows",
+        "microsoft.windowscommunicationsapps",
+        "Microsoft.Todos",
+        "Microsoft.MicrosoftFamilySafety",
+        "Microsoft.WindowsFeedbackHub",
+        "Microsoft.QuickAssist",
+        "Microsoft.News",
+        "Microsoft.MicrosoftSolitaireCollection",
+        "Microsoft.OneNote",
+        "Microsoft.Office.OneNote",
+        "MSTeams",
+        "MicrosoftTeams"
+    )
+
+    $installed = @(Get-AppxPackage -AllUsers -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Name)
+    $provisioned = @(Get-AppxProvisionedPackage -Online -ErrorAction SilentlyContinue | Select-Object -ExpandProperty DisplayName)
+    $allPkgs = @($installed + $provisioned) | ForEach-Object { [string]$_ } | Where-Object { $_ }
+
+    $foundAny = $false
+    foreach ($t in $bloatTargets) {
+        $needle = ([string]$t).ToLower()
+        if ($allPkgs | Where-Object { ([string]$_).ToLower().Contains($needle) } | Select-Object -First 1) {
+            $foundAny = $true
+            break
+        }
+    }
+    $remove_bloatware = (-not $foundAny)
+} catch {
+    $remove_bloatware = $false
+}
+
+# Verificação live de serviços desnecessários desativados.
+try {
+    $svcTargets = @("SysMain", "DiagTrack", "dmwappushservice", "XblAuthManager", "XblGameSave", "XboxNetApiSvc", "XboxGipSvc")
+    $svcRows = @(Get-CimInstance Win32_Service -ErrorAction SilentlyContinue | Where-Object { $svcTargets -contains $_.Name } | Select-Object Name,StartMode)
+    $svcOk = $true
+    foreach ($svc in $svcTargets) {
+        $row = $svcRows | Where-Object { $_.Name -eq $svc } | Select-Object -First 1
+        if ($null -eq $row) { continue }
+        if (([string]$row.StartMode) -notmatch "Disabled") {
+            $svcOk = $false
+            break
+        }
+    }
+    $disable_services = $svcOk
+} catch {
+    $disable_services = $false
+}
+
+# Prioridade runtime é dinâmica por processo em execução: nunca marcar como persistente.
+$perf_runtime_priority = $false
+
+# Verificação live de NIC low-latency (Interrupt Moderation desabilitado em adaptadores ativos).
+try {
+    $perf_nic = $false
+    $adapters = @(Get-NetAdapter -Physical -ErrorAction Stop | Where-Object { $_.Status -eq "Up" })
+    if ($adapters.Count -gt 0) {
+        $allNicOk = $true
+        foreach ($a in $adapters) {
+            $nicOk = $false
+            try {
+                $props = @(Get-NetAdapterAdvancedProperty -Name $a.Name -ErrorAction SilentlyContinue)
+                foreach ($p in $props) {
+                    $dn = [string]$p.DisplayName
+                    $rk = [string]$p.RegistryKeyword
+                    $dv = [string]$p.DisplayValue
+                    $rv = [string]$p.RegistryValue
+                    if ($dn -match "Interrupt Moderation" -or $rk -eq "*InterruptModeration") {
+                        if ($dv -match "Disabled" -or $rv -match "(^|[,;\s])0($|[,;\s])") {
+                            $nicOk = $true
+                            break
+                        }
+                    }
+                }
+            } catch {}
+
+            if (-not $nicOk) {
+                $allNicOk = $false
+                break
+            }
+        }
+        $perf_nic = $allNicOk
+    }
+} catch {
+    $perf_nic = $false
+}
+
+# Mesmo baseline de estabilidade usado pelos tweaks de throughput.
+$perf_stability = $perf_network
+
 $state_perf_power = Get-StateValue "perf_power"
 if ($state_perf_power -ne -1) { $perf_power = ($state_perf_power -eq 1) }
+
+$state_perf_power_delivery = Get-StateValue "perf_power_delivery"
+if ($state_perf_power_delivery -ne -1) { $perf_power_delivery = ($state_perf_power_delivery -eq 1) }
 
 $state_remove_bloatware = Get-StateValue "remove_bloatware"
 if ($state_remove_bloatware -ne -1) { $remove_bloatware = ($state_remove_bloatware -eq 1) }
@@ -3911,6 +4642,27 @@ if ($state_perf_mpo_fix -ne -1) { $perf_mpo_fix = ($state_perf_mpo_fix -eq 1) }
 $state_perf_storage = Get-StateValue "perf_storage"
 if ($state_perf_storage -ne -1) { $perf_storage = ($state_perf_storage -eq 1) }
 
+$state_perf_bg_policies = Get-StateValue "perf_bg_policies"
+if ($state_perf_bg_policies -ne -1) { $perf_bg_policies = ($state_perf_bg_policies -eq 1) }
+
+$state_perf_startup = Get-StateValue "perf_startup"
+if ($state_perf_startup -ne -1) { $perf_startup = ($state_perf_startup -eq 1) }
+
+$state_perf_diag_tasks = Get-StateValue "perf_diag_tasks"
+if ($state_perf_diag_tasks -ne -1) { $perf_diag_tasks = ($state_perf_diag_tasks -eq 1) }
+
+$state_perf_optional_features = Get-StateValue "perf_optional_features"
+if ($state_perf_optional_features -ne -1) { $perf_optional_features = ($state_perf_optional_features -eq 1) }
+
+$state_perf_nic_power = Get-StateValue "perf_nic_power"
+if ($state_perf_nic_power -ne -1) { $perf_nic_power = ($state_perf_nic_power -eq 1) }
+
+$state_perf_legacy_components = Get-StateValue "perf_legacy_components"
+if ($state_perf_legacy_components -ne -1) { $perf_legacy_components = ($state_perf_legacy_components -eq 1) }
+
+$state_perf_timer = Get-StateValue "perf_timer"
+if ($state_perf_timer -ne -1) { $perf_timer = ($state_perf_timer -eq 1) }
+
 $state_perf_visuals = Get-StateValue "perf_visuals"
 if ($state_perf_visuals -ne -1) { $perf_visuals = ($state_perf_visuals -eq 1) }
 
@@ -3934,6 +4686,7 @@ if ($state_disable_defender_notifs -ne -1) { $disable_defender_notifs = ($state_
 
 [PSCustomObject]@{
     perf_power = $perf_power
+    perf_power_delivery = $perf_power_delivery
     remove_bloatware = $remove_bloatware
     disable_services = $disable_services
     perf_graphics = $perf_graphics
@@ -3946,6 +4699,13 @@ if ($state_disable_defender_notifs -ne -1) { $disable_defender_notifs = ($state_
     perf_kernel_sched = $perf_kernel_sched
     perf_mpo_fix = $perf_mpo_fix
     perf_storage = $perf_storage
+    perf_bg_policies = $perf_bg_policies
+    perf_startup = $perf_startup
+    perf_diag_tasks = $perf_diag_tasks
+    perf_optional_features = $perf_optional_features
+    perf_nic_power = $perf_nic_power
+    perf_legacy_components = $perf_legacy_components
+    perf_timer = $perf_timer
     perf_visuals = $perf_visuals
     perf_stability = $perf_stability
     disable_wu = $disable_wu
@@ -3971,6 +4731,34 @@ if ($state_disable_defender_notifs -ne -1) { $disable_defender_notifs = ($state_
         total = len(self._opt_checkbuttons or {})
         status = status if isinstance(status, dict) else {}
 
+        def _ui_reason(key: str) -> str:
+            return {
+                'perf_power': 'energia/cpu já no perfil alvo',
+                'perf_power_delivery': 'PCIe/USB/disco já no perfil de energia avançada',
+                'remove_bloatware': 'apps-alvo já ausentes',
+                'disable_services': 'serviços-alvo já desativados',
+                'perf_graphics': 'prioridade de GPU/CPU já aplicada',
+                'force_hags': 'HAGS já no estado alvo',
+                'perf_input': 'input/game mode já configurados',
+                'perf_network': 'rede/throughput já otimizados',
+                'perf_timer': 'timer/latência já no perfil de baixa latência',
+                'perf_nic': 'NIC já em baixa latência',
+                'perf_tcp_latency': 'TCP low-latency já ativo',
+                'perf_kernel_sched': 'kernel scheduler já otimizado',
+                'perf_mpo_fix': 'MPO já em modo compatível',
+                'perf_storage': 'storage/memória já otimizados',
+                'perf_bg_policies': 'políticas de background já no perfil agressivo',
+                'perf_startup': 'startup já limpo para apps pesados',
+                'perf_diag_tasks': 'tarefas de diagnóstico já desativadas',
+                'perf_optional_features': 'features de virtualização já no estado alvo',
+                'perf_nic_power': 'energia da NIC já no perfil agressivo',
+                'perf_visuals': 'visuais já em modo performance',
+                'disable_wu': 'Windows Update já no estado alvo',
+                'disable_core_isolation': 'core isolation já no estado alvo',
+                'disable_spooler': 'spooler já no estado alvo',
+                'disable_defender': 'Defender já no estado alvo',
+            }.get(key, 'ajuste já aplicado')
+
         for key, cb in (self._opt_checkbuttons or {}).items():
             base = self._opt_base_texts.get(key, key)
             done = bool(status.get(key, False))
@@ -3981,8 +4769,9 @@ if ($state_disable_defender_notifs -ne -1) { $disable_defender_notifs = ($state_
                 done_count += 1
                 if var is not None:
                     var.set(True)
+                reason_txt = _ui_reason(key)
                 cb.configure(
-                    text=f"✓ {base}  • PERSISTENTE ATIVO",
+                    text=f"✓ {base}  • ATIVO",
                     state='disabled',
                     fg=fg_default,
                     disabledforeground="#7dffb3",
@@ -3990,8 +4779,13 @@ if ($state_disable_defender_notifs -ne -1) { $disable_defender_notifs = ($state_
                     activebackground="#103021",
                     highlightbackground="#2f9f64"
                 )
+                self._attach_tooltip(cb, f"Já ativo: {reason_txt}.")
             else:
                 cb.configure(state='normal')
+                # Remove tooltip de motivo quando o módulo não está ativo.
+                cb.bind('<Enter>', lambda _e: None)
+                cb.bind('<Leave>', lambda _e: None)
+                cb.bind('<ButtonPress>', lambda _e: None)
                 self._refresh_opt_checkbox_visual(key)
 
         if self._opt_status_label:
@@ -4037,6 +4831,37 @@ if ($state_disable_defender_notifs -ne -1) { $disable_defender_notifs = ($state_
             "info"
         )
 
+    def _clear_opt_modules(self):
+        changed = 0
+        already_off = 0
+        locked = 0
+
+        for key, var in (self._opt_vars or {}).items():
+            cb = (self._opt_checkbuttons or {}).get(key)
+            if cb is None:
+                continue
+
+            if str(cb.cget('state')) == 'disabled':
+                locked += 1
+                continue
+
+            if bool(var.get()):
+                var.set(False)
+                changed += 1
+            else:
+                already_off += 1
+
+            self._refresh_opt_checkbox_visual(key)
+
+        self._set_status(
+            f"Limpeza de seleção: {changed} desmarcadas, {already_off} já desmarcadas, {locked} já ativas.",
+            GREEN if changed > 0 else YELLOW
+        )
+        self._log(
+            f"[INFO] Limpar seleção: {changed} desmarcadas, {already_off} já desmarcadas, {locked} persistentes ativas.",
+            "info"
+        )
+
     def _refresh_opt_checkbox_visual(self, key):
         cb = (self._opt_checkbuttons or {}).get(key)
         if not cb:
@@ -4049,11 +4874,11 @@ if ($state_disable_defender_notifs -ne -1) { $disable_defender_notifs = ($state_
         selected = bool(var.get()) if var is not None else False
 
         if selected:
-            sel_bg = self._blend_hex(bg_default, "#3b6fb8", 0.33)
-            sel_hi = self._blend_hex("#2a3347", "#7cb4ff", 0.60)
+            sel_bg = self._blend_hex(bg_default, "#5a1d28", 0.44)
+            sel_hi = self._blend_hex("#3a3d48", "#b84a5f", 0.62)
             cb.configure(
-                text=f"✓ {base}  • SELECIONADO",
-                fg=fg_default,
+                text=f"✓ {base}",
+                fg=WHITE,
                 bg=sel_bg,
                 activebackground=sel_bg,
                 highlightbackground=sel_hi
@@ -4063,8 +4888,8 @@ if ($state_disable_defender_notifs -ne -1) { $disable_defender_notifs = ($state_
                 text=f"◻ {base}",
                 fg=fg_default,
                 bg=bg_default,
-                activebackground="#1a2338",
-                highlightbackground="#2a3347"
+                activebackground="#1d1f26",
+                highlightbackground="#3a3d48"
             )
 
     def _add_button_hover(self, btn, normal_bg, hover_bg, normal_fg=WHITE, hover_fg=WHITE):
@@ -4248,7 +5073,6 @@ if ($state_disable_defender_notifs -ne -1) { $disable_defender_notifs = ($state_
                 pass
 
         def _bind_wheel_recursive(widget):
-            # Permite que subárvores com scroll próprio não sejam sobrescritas pelo scroll da página.
             if getattr(widget, '_apex_skip_page_wheel', False):
                 return
             try:
@@ -4276,9 +5100,9 @@ if ($state_disable_defender_notifs -ne -1) { $disable_defender_notifs = ($state_
     def _build_page_dashboard(self):
         page, page_inner = self._create_scrollable_page('dashboard')
 
-        card_bg = "#0f1118"
-        card_bg_2 = "#131722"
-        accent_cyan = "#ff6a1f"
+        card_bg = "#0b0b0d"
+        card_bg_2 = "#151518"
+        accent_cyan = "#5f6068"
         accent_red = "#ff2d3f"
 
         # Conteúdo principal com duas colunas
@@ -4621,21 +5445,21 @@ if ($state_disable_defender_notifs -ne -1) { $disable_defender_notifs = ($state_
             pady=9
         ).pack(anchor='w')
 
-        ai_meta = tk.Frame(ai_card, bg="#121a28", highlightthickness=1, highlightbackground="#2b3850")
+        ai_meta = tk.Frame(ai_card, bg="#17171c", highlightthickness=1, highlightbackground="#4a1f28")
         ai_meta.pack(fill='x', padx=12, pady=(0, 6))
 
-        ai_meta_top = tk.Frame(ai_meta, bg="#121a28")
+        ai_meta_top = tk.Frame(ai_meta, bg="#17171c")
         ai_meta_top.pack(fill='x', padx=8, pady=7)
 
-        ai_status_col = tk.Frame(ai_meta_top, bg="#121a28")
+        ai_status_col = tk.Frame(ai_meta_top, bg="#17171c")
         ai_status_col.pack(side='left', fill='x', expand=True)
 
         self._ai_source_label = tk.Label(
             ai_status_col,
             text="Fonte: Local",
             font=("Consolas", 11, "bold"),
-            fg="#57ff8f",
-            bg="#121a28",
+            fg="#ff8fa0",
+            bg="#17171c",
             anchor='w',
             justify='left'
         )
@@ -4645,8 +5469,8 @@ if ($state_disable_defender_notifs -ne -1) { $disable_defender_notifs = ($state_
             ai_status_col,
             text="Atualizado agora",
             font=("Consolas", 11),
-            fg="#b6bfcd",
-            bg="#121a28",
+            fg="#c8c9d1",
+            bg="#17171c",
             anchor='w',
             justify='left'
         )
@@ -6788,17 +7612,17 @@ if ($state_disable_defender_notifs -ne -1) { $disable_defender_notifs = ($state_
 
         summary = str((profile or {}).get('summary', '') or 'Análise de drivers concluída.').strip()
 
-        header_card = tk.Frame(self._driver_results_inner, bg="#101521")
+        header_card = tk.Frame(self._driver_results_inner, bg="#141418")
         header_card.pack(fill='x', padx=8, pady=(8, 6))
         tk.Frame(header_card, bg="#ff2d3f", height=2).pack(fill='x')
-        h_body = tk.Frame(header_card, bg="#101521")
+        h_body = tk.Frame(header_card, bg="#141418")
         h_body.pack(fill='x', padx=12, pady=10)
         tk.Label(
             h_body,
             text='ANÁLISE DE DRIVERS PARA PERFORMANCE',
             font=("Consolas", 14, "bold"),
             fg=WHITE,
-            bg="#101521",
+            bg="#141418",
             anchor='w',
             justify='left'
         ).pack(fill='x')
@@ -6806,8 +7630,8 @@ if ($state_disable_defender_notifs -ne -1) { $disable_defender_notifs = ($state_
             h_body,
             text=summary,
             font=("Consolas", 12),
-            fg="#c6d0e2",
-            bg="#101521",
+            fg="#d4d8e1",
+            bg="#141418",
             anchor='w',
             justify='left',
             wraplength=1100
@@ -6819,8 +7643,8 @@ if ($state_disable_defender_notifs -ne -1) { $disable_defender_notifs = ($state_
                 self._driver_results_inner,
                 text='Nenhuma recomendação disponível no momento.',
                 font=("Consolas", 12),
-                fg="#c6d0e2",
-                bg="#0f1118",
+                fg="#d4d8e1",
+                bg="#0b0b0d",
                 anchor='w',
                 justify='left',
                 padx=12,
@@ -6840,7 +7664,7 @@ if ($state_disable_defender_notifs -ne -1) { $disable_defender_notifs = ($state_
         self._driver_layout_cols = cols
         wrap_w = max(360, int((canvas_w - 230) / 2)) if cols == 2 else max(700, int(canvas_w - 110))
 
-        cards_grid = tk.Frame(self._driver_results_inner, bg='#0f1118')
+        cards_grid = tk.Frame(self._driver_results_inner, bg='#0b0b0d')
         cards_grid.pack(fill='x', padx=4, pady=(0, 8))
         for cidx in range(cols):
             cards_grid.grid_columnconfigure(cidx, weight=1, uniform='drvcol')
@@ -6886,15 +7710,15 @@ if ($state_disable_defender_notifs -ne -1) { $disable_defender_notifs = ($state_
             row = (idx - 1) // cols
             col = (idx - 1) % cols
 
-            rec_card = tk.Frame(cards_grid, bg='#111826')
+            rec_card = tk.Frame(cards_grid, bg='#17171c')
             rec_card.grid(row=row, column=col, padx=6, pady=6, sticky='nsew')
             row_cards.setdefault(row, []).append(rec_card)
             tk.Frame(rec_card, bg=pri_color, height=2).pack(fill='x')
 
-            rec_body = tk.Frame(rec_card, bg='#111826')
+            rec_body = tk.Frame(rec_card, bg='#17171c')
             rec_body.pack(fill='x', padx=12, pady=10)
 
-            top_row = tk.Frame(rec_body, bg='#111826')
+            top_row = tk.Frame(rec_body, bg='#17171c')
             top_row.pack(fill='x')
 
             tk.Label(
@@ -6902,7 +7726,7 @@ if ($state_disable_defender_notifs -ne -1) { $disable_defender_notifs = ($state_
                 text=f'{idx:02d}. {cat}',
                 font=("Consolas", 13, "bold"),
                 fg='#ffb3bd',
-                bg='#111826',
+                bg='#17171c',
                 anchor='w'
             ).pack(side='left')
 
@@ -6911,7 +7735,7 @@ if ($state_disable_defender_notifs -ne -1) { $disable_defender_notifs = ($state_
                 text=f'[{pri}]',
                 font=("Consolas", 12, "bold"),
                 fg=pri_color,
-                bg='#111826',
+                bg='#17171c',
                 anchor='e'
             ).pack(side='right')
 
@@ -6920,8 +7744,8 @@ if ($state_disable_defender_notifs -ne -1) { $disable_defender_notifs = ($state_
                     rec_body,
                     text=f'Status: {status}',
                     font=("Consolas", 12),
-                    fg='#c6d0e2',
-                    bg='#111826',
+                    fg='#d4d8e1',
+                    bg='#17171c',
                     anchor='w',
                     justify='left',
                     wraplength=wrap_w
@@ -6932,7 +7756,7 @@ if ($state_disable_defender_notifs -ne -1) { $disable_defender_notifs = ($state_
                 text=f'Versão instalada: {cur_txt}',
                 font=("Consolas", 12, "bold"),
                 fg=WHITE,
-                bg='#111826',
+                bg='#17171c',
                 anchor='w',
                 justify='left',
                 wraplength=wrap_w
@@ -6943,7 +7767,7 @@ if ($state_disable_defender_notifs -ne -1) { $disable_defender_notifs = ($state_
                 text=f'Versão recomendada: {best_txt}',
                 font=("Consolas", 12, "bold"),
                 fg='#ffd166' if not best_installed else '#8affb0',
-                bg='#111826',
+                bg='#17171c',
                 anchor='w',
                 justify='left',
                 wraplength=wrap_w
@@ -6955,7 +7779,7 @@ if ($state_disable_defender_notifs -ne -1) { $disable_defender_notifs = ($state_
                     text='Melhor driver já instalado.',
                     font=("Consolas", 12, "bold"),
                     fg='#8affb0',
-                    bg='#111826',
+                    bg='#17171c',
                     anchor='w'
                 ).pack(fill='x', pady=(4, 0))
             else:
@@ -6981,36 +7805,36 @@ if ($state_disable_defender_notifs -ne -1) { $disable_defender_notifs = ($state_
                 self._driver_install_buttons.append(install_btn)
 
             rec_key = self._driver_rec_key(r)
-            progress_wrap = tk.Frame(rec_body, bg='#0d1421')
+            progress_wrap = tk.Frame(rec_body, bg='#121216')
             # Só aparece quando o usuário clicar em instalar.
 
             status_lbl = tk.Label(
                 progress_wrap,
                 text='Instalação de driver: aguardando ação',
                 font=("Consolas", 10, "bold"),
-                fg='#cdd7e9',
-                bg='#0d1421',
+                fg='#d7d9e0',
+                bg='#121216',
                 anchor='w',
                 justify='left'
             )
             status_lbl.pack(fill='x', padx=8, pady=(7, 2))
 
-            dl_head = tk.Frame(progress_wrap, bg='#0d1421')
+            dl_head = tk.Frame(progress_wrap, bg='#121216')
             dl_head.pack(fill='x', padx=8)
             tk.Label(
                 dl_head,
                 text='Download',
                 font=("Consolas", 9, "bold"),
                 fg='#ffcf7a',
-                bg='#0d1421',
+                bg='#121216',
                 anchor='w'
             ).pack(side='left')
             speed_lbl = tk.Label(
                 dl_head,
                 text='Velocidade: 0.00 MB/s',
                 font=("Consolas", 9, "bold"),
-                fg='#a9b6cb',
-                bg='#0d1421',
+                fg='#bfc3ce',
+                bg='#121216',
                 anchor='e'
             )
             speed_lbl.pack(side='right')
@@ -7029,7 +7853,7 @@ if ($state_disable_defender_notifs -ne -1) { $disable_defender_notifs = ($state_
                 text='0%',
                 font=("Consolas", 9, "bold"),
                 fg=WHITE2,
-                bg='#0d1421',
+                bg='#121216',
                 anchor='e'
             )
             dl_pct.pack(fill='x', padx=8)
@@ -7038,8 +7862,8 @@ if ($state_disable_defender_notifs -ne -1) { $disable_defender_notifs = ($state_
                 progress_wrap,
                 text='Instalação',
                 font=("Consolas", 9, "bold"),
-                fg='#9ad0ff',
-                bg='#0d1421',
+                fg='#ff9ead',
+                bg='#121216',
                 anchor='w'
             ).pack(fill='x', padx=8, pady=(3, 0))
 
@@ -7057,13 +7881,13 @@ if ($state_disable_defender_notifs -ne -1) { $disable_defender_notifs = ($state_
                 text='0%',
                 font=("Consolas", 9, "bold"),
                 fg=WHITE2,
-                bg='#0d1421',
+                bg='#121216',
                 anchor='e'
             )
             in_pct.pack(fill='x', padx=8, pady=(0, 7))
 
             self._draw_driver_progress_bar(dl_canvas, 0, '#d17f1a', '#5a2e0a')
-            self._draw_driver_progress_bar(in_canvas, 0, '#1a89d1', '#17334a')
+            self._draw_driver_progress_bar(in_canvas, 0, '#d14a5f', '#4a1d27')
 
             self._driver_card_progress_widgets[rec_key] = {
                 'card': rec_card,
@@ -7085,7 +7909,7 @@ if ($state_disable_defender_notifs -ne -1) { $disable_defender_notifs = ($state_
                     text=f'Ação: {action}',
                     font=("Consolas", 12, "bold"),
                     fg='#ffd0d6',
-                    bg='#111826',
+                    bg='#17171c',
                     anchor='w',
                     justify='left',
                     wraplength=wrap_w
@@ -7096,8 +7920,8 @@ if ($state_disable_defender_notifs -ne -1) { $disable_defender_notifs = ($state_
                     rec_body,
                     text=f'Detalhe: {detail}',
                     font=("Consolas", 12),
-                    fg='#c6d0e2',
-                    bg='#111826',
+                    fg='#d4d8e1',
+                    bg='#17171c',
                     anchor='w',
                     justify='left',
                     wraplength=wrap_w
@@ -7127,18 +7951,18 @@ if ($state_disable_defender_notifs -ne -1) { $disable_defender_notifs = ($state_
             self._set_driver_install_buttons_state(False)
 
         # Respiro visual no fim da página para o último card não ficar colado no rodapé.
-        tk.Frame(self._driver_results_inner, bg='#0f1118', height=28).pack(fill='x')
+        tk.Frame(self._driver_results_inner, bg='#0b0b0d', height=28).pack(fill='x')
 
     # ── Optimize Page ────────────────────────────────────────────────────────
     def _build_page_optimize(self):
         page = tk.Frame(self.content_frame, bg=BG2)
         self.pages['optimize'] = page
 
-        card_bg = "#0f1118"
-        card_bg_2 = "#131722"
-        accent_cyan = "#ff6a1f"
+        card_bg = "#0b0b0d"
+        card_bg_2 = "#151518"
+        accent_cyan = "#6a6a72"
         accent_red = "#ff2d3f"
-        accent_amber = "#f4c430"
+        accent_amber = "#cfd4de"
 
         tk.Label(page, text="PAINEL DE OTIMIZAÇÃO",
                  font=FONT_HEAD, fg=RED, bg=BG2,
@@ -7183,7 +8007,7 @@ if ($state_disable_defender_notifs -ne -1) { $disable_defender_notifs = ($state_
                 text=f" {txt} ",
                 font=("Consolas", 10, "bold"),
                 fg=fg_col,
-                bg="#0b0e14",
+                bg="#121216",
                 padx=6,
                 pady=3
             )
@@ -7268,102 +8092,191 @@ if ($state_disable_defender_notifs -ne -1) { $disable_defender_notifs = ($state_
 
         tk.Label(
             opts_inner,
-            text="◻ pendente   |   ✓ selecionado   |   ✓ persistente ativo",
+            text="◻ pendente   |   ✓ selecionado   |   ✓ já ativo no sistema",
             font=("Consolas", 11),
-            fg="#97a4bc",
+            fg="#a9adb8",
             bg=card_bg
         ).pack(anchor='w', pady=(0, 8))
 
-        opt_actions = tk.Frame(opts_inner, bg=card_bg)
-        opt_actions.pack(anchor='w', fill='x', pady=(0, 8))
+        opt_actions = tk.Frame(
+            opts_inner,
+            bg=card_bg_2,
+            highlightthickness=1,
+            highlightbackground="#3a3a44"
+        )
+        opt_actions.pack(anchor='w', fill='x', pady=(0, 10))
+
+        tk.Label(
+            opt_actions,
+            text="Ações rápidas de seleção",
+            font=("Consolas", 10, "bold"),
+            fg="#d0d3dc",
+            bg=card_bg_2
+        ).pack(anchor='w', padx=10, pady=(7, 4))
+
+        actions_row = tk.Frame(opt_actions, bg=card_bg_2)
+        actions_row.pack(anchor='w', fill='x', padx=10, pady=(0, 8))
 
         self._opt_select_all_btn = tk.Button(
-            opt_actions,
-            text="✓ Marcar todas as opções",
+            actions_row,
+            text="✓ Selecionar todos",
             font=("Consolas", 10, "bold"),
-            bg="#12331f",
-            fg="#8ff0b3",
-            activebackground="#1d4a2f",
+            bg="#3b1218",
+            fg="#ffdbe2",
+            activebackground="#551b23",
             activeforeground=WHITE,
             relief='flat',
             bd=1,
             highlightthickness=1,
-            highlightbackground="#2f9f64",
-            padx=10,
+            highlightbackground="#8f2d3a",
+            padx=12,
             pady=6,
             cursor='hand2',
             command=self._select_all_opt_modules
         )
         self._opt_select_all_btn.pack(side='left')
-        self._add_button_hover(self._opt_select_all_btn, "#12331f", "#1d4a2f")
+        self._add_button_hover(self._opt_select_all_btn, "#3b1218", "#551b23")
 
-        tk.Label(
-            opts_inner,
-            text="MODULOS BASE",
-            font=("Consolas", 11, "bold"),
-            fg=WHITE2,
-            bg=card_bg
-        ).pack(anchor='w', pady=(0, 6))
+        self._opt_clear_all_btn = tk.Button(
+            actions_row,
+            text="↺ Limpar seleção",
+            font=("Consolas", 10, "bold"),
+            bg="#25262c",
+            fg="#d5d9e2",
+            activebackground="#31323a",
+            activeforeground=WHITE,
+            relief='flat',
+            bd=1,
+            highlightthickness=1,
+            highlightbackground="#4b4e59",
+            padx=12,
+            pady=6,
+            cursor='hand2',
+            command=self._clear_opt_modules
+        )
+        self._opt_clear_all_btn.pack(side='left', padx=(8, 0))
+        self._add_button_hover(self._opt_clear_all_btn, "#25262c", "#31323a")
 
         self._opt_vars = {}
-        safe_opts = [
-            ('perf_power',        'Plano de energia máximo + CPU em desempenho alto'),
-            ('remove_bloatware',  'Remover apps inúteis e componentes da Microsoft (Xbox, Copilot, Widgets, OneDrive)'),
-            ('disable_services',  'Desativar serviços desnecessários (SysMain, telemetria, Xbox)'),
-            ('perf_graphics',     'Prioridade máxima para jogos (GPU/CPU scheduler)'),
-            ('force_hags',        'Forçar HAGS (experimental; OFF para compatibilidade global)'),
-            ('perf_input',        'Input/mouse/game mode para menor latência'),
-            ('perf_runtime_priority', 'Priorizar automaticamente processos de jogos/emuladores em execução'),
-            ('perf_network',      'Rede otimizada para jogos (sem desativar update)'),
-            ('perf_nic',          'Ajuste de NIC para menor latência (Interrupt Moderation)'),
-            ('perf_tcp_latency',  'TCP de baixa latência (Nagle OFF + ACK rápido nas interfaces)'),
-            ('perf_kernel_sched', 'Escalonador do kernel otimizado para threads em foreground'),
-            ('perf_mpo_fix',      'Desativar MPO (corrige stutter/flicker em alguns drivers)'),
-            ('perf_storage',      'Limpeza de temporários + otimização de memória segura'),
-            ('perf_visuals',      'Efeitos visuais focados em performance'),
-            ('perf_stability',    'Ajustes finais de estabilidade/throughput do sistema'),
+        def _create_opt_topic(title, subtitle, items):
+            topic_card = tk.Frame(opts_inner, bg=card_bg_2, highlightthickness=1, highlightbackground="#383a44")
+            topic_card.pack(fill='x', pady=(0, 7))
+
+            head = tk.Frame(topic_card, bg=card_bg_2)
+            head.pack(fill='x', padx=10, pady=(8, 6))
+
+            tk.Label(
+                head,
+                text=title,
+                font=("Consolas", 11, "bold"),
+                fg=WHITE,
+                bg=card_bg_2
+            ).pack(anchor='w')
+
+            tk.Label(
+                head,
+                text=subtitle,
+                font=("Consolas", 10),
+                fg=WHITE2,
+                bg=card_bg_2,
+                anchor='w',
+                justify='left',
+                wraplength=620
+            ).pack(anchor='w', pady=(2, 0))
+
+            for key, text in items:
+                var = tk.BooleanVar(value=False)
+                self._opt_vars[key] = var
+                cb = tk.Checkbutton(
+                    topic_card,
+                    text=text,
+                    variable=var,
+                    onvalue=True,
+                    offvalue=False,
+                    indicatoron=False,
+                    font=("Consolas", 12, "bold"),
+                    fg="#e6e8ee",
+                    bg="#121317",
+                    selectcolor="#121317",
+                    activebackground="#1d1f26",
+                    activeforeground=WHITE,
+                    relief='flat',
+                    bd=1,
+                    highlightthickness=1,
+                    highlightbackground="#3a3d48",
+                    highlightcolor=accent_cyan,
+                    padx=12,
+                    pady=9,
+                    cursor='hand2',
+                    wraplength=620,
+                    justify='left',
+                    command=lambda k=key: self._on_opt_checkbox_toggle(k)
+                )
+                cb.pack(anchor='w', fill='x', pady=2, padx=10)
+                self._opt_checkbuttons[key] = cb
+                self._opt_base_texts[key] = text
+                self._opt_default_fg[key] = "#e6e8ee"
+                self._opt_default_bg[key] = "#121317"
+                self._refresh_opt_checkbox_visual(key)
+
+            tk.Frame(topic_card, bg=card_bg_2, height=6).pack(fill='x')
+
+        safe_opt_topics = [
+            (
+                'SISTEMA DE ENERGIA E DESEMPENHO',
+                'Base de desempenho global para CPU/GPU e resposta geral do Windows.',
+                [
+                    ('perf_power', 'Plano de energia em desempenho máximo para CPU'),
+                    ('perf_power_delivery', 'Energia avançada para CPU/GPU (PCIe/USB/disco sem economia agressiva)'),
+                    ('perf_graphics', 'Prioridade de agendamento para jogos (GPU/CPU scheduler)'),
+                    ('perf_kernel_sched', 'Kernel focado em tarefas de foreground (jogo ativo)'),
+                    ('perf_timer', 'Timer de baixa latência para reduzir jitter e input lag'),
+                    ('force_hags', 'HAGS (experimental; use se houver ganho no seu driver)'),
+                ]
+            ),
+            (
+                'SISTEMA DE REDUÇÃO DE INPUT LAG',
+                'Reduz atraso de entrada e melhora fluidez em cenários competitivos.',
+                [
+                    ('perf_input', 'Input/mouse/game mode + Mouse Keys desligado para menor latência de comando'),
+                    ('perf_mpo_fix', 'Desativar MPO para reduzir stutter/flicker em alguns drivers'),
+                    ('perf_visuals', 'Efeitos visuais ajustados para priorizar performance'),
+                ]
+            ),
+            (
+                'SISTEMA DE REDE E LATÊNCIA ONLINE',
+                'Ajustes de rede para estabilidade de ping e menor fila de pacotes.',
+                [
+                    ('perf_network', 'Rede otimizada para jogos sem desativar Windows Update'),
+                    ('perf_nic', 'NIC com foco em baixa latência (Interrupt Moderation)'),
+                    ('perf_nic_power', 'NIC sem economia de energia agressiva (evita variação de latência)'),
+                    ('perf_tcp_latency', 'TCP low-latency (Nagle OFF + ACK rápido por interface)'),
+                ]
+            ),
+            (
+                'SISTEMA DE LIMPEZA E ESTABILIZAÇÃO',
+                'Higiene do sistema para manter desempenho consistente ao longo do tempo.',
+                [
+                    ('remove_bloatware', 'Remover apps padrão/consumidor (Xbox, Copilot, Widgets, OneDrive, Feedback Hub, Mail, Mapas, etc.)'),
+                    ('disable_services', 'Desativar serviços não essenciais (SysMain, telemetria, Xbox)'),
+                    ('perf_startup', 'Limpeza segura de inicialização (desativa startup pesado comum)'),
+                    ('perf_diag_tasks', 'Desativar tarefas de diagnóstico/telemetria em background'),
+                    ('perf_optional_features', 'Desativar Hyper-V/Sandbox/VMP/WSL (se não usa virtualização)'),
+                    ('perf_storage', 'Limpeza de temporários + ajuste seguro de memória'),
+                    ('perf_legacy_components', 'Desativar WordPad e Área de Trabalho Remota quando não usados'),
+                    ('perf_bg_policies', 'Políticas agressivas de background (DO/telemetria/cloud/activity) - aviso: reduz atividades em segundo plano'),
+                ]
+            ),
         ]
 
-        for key, text in safe_opts:
-            var = tk.BooleanVar(value=False)
-            self._opt_vars[key] = var
-            cb = tk.Checkbutton(
-                opts_inner,
-                text=text,
-                variable=var,
-                onvalue=True,
-                offvalue=False,
-                indicatoron=False,
-                font=("Consolas", 12, "bold"),
-                fg="#d9e1f2",
-                bg="#101624",
-                selectcolor="#101624",
-                activebackground="#1a2338",
-                activeforeground=WHITE,
-                relief='flat',
-                bd=1,
-                highlightthickness=1,
-                highlightbackground="#2a3347",
-                highlightcolor=accent_cyan,
-                padx=12,
-                pady=9,
-                cursor='hand2',
-                wraplength=620,
-                justify='left',
-                command=lambda k=key: self._on_opt_checkbox_toggle(k)
-            )
-            cb.pack(anchor='w', fill='x', pady=3)
-            self._opt_checkbuttons[key] = cb
-            self._opt_base_texts[key] = text
-            self._opt_default_fg[key] = "#d9e1f2"
-            self._opt_default_bg[key] = "#101624"
-            self._refresh_opt_checkbox_visual(key)
+        for title, subtitle, items in safe_opt_topics:
+            _create_opt_topic(title, subtitle, items)
 
         tk.Frame(opts_inner, bg=GRAY, height=1).pack(fill='x', pady=8)
 
         self._legacy_toggle_btn = tk.Button(
             opts_inner,
-            text="▸ Mostrar opções avançadas legadas",
+            text="▸ Mostrar opções avançadas (legado)",
             font=("Consolas", 10, "bold"),
             bg="#1f0e13",
             fg="#ff9ba6",
@@ -7385,18 +8298,26 @@ if ($state_disable_defender_notifs -ne -1) { $disable_defender_notifs = ($state_
 
         tk.Label(
             self._legacy_opts_frame,
-            text="MODULOS AVANCADOS (LEGADOS)",
+            text="OPÇÕES AVANÇADAS (LEGADO / MAIOR RISCO)",
             font=("Consolas", 11, "bold"),
             fg=WHITE2,
             bg=card_bg
         ).pack(anchor='w', pady=(4, 6))
 
+        tk.Label(
+            self._legacy_opts_frame,
+            text="Use apenas se souber exatamente o impacto. Essas opções podem reduzir segurança ou manutenção automática.",
+            font=("Consolas", 10),
+            fg="#b2b7c3",
+            bg=card_bg,
+            justify='left',
+            anchor='w',
+            wraplength=620
+        ).pack(anchor='w', pady=(0, 6))
+
         legacy_opts = [
-            ('disable_wu',            'Desativar Windows Update completamente (não recebe atualizações de segurança)'),
+            ('disable_wu',            'Bloquear Windows Update de forma persistente (policy + serviços + tarefas)'),
             ('disable_core_isolation','Desativar Isolamento de Núcleo (pode melhorar FPS em alguns cenários)'),
-            ('disable_spooler',       'Desativar Print Spooler (somente se não usa impressora)'),
-            ('disable_defender',      'Desativar Windows Defender completamente (RISCO ALTO)'),
-            ('disable_defender_notifs','Desativar apenas notificações do Windows Defender'),
         ]
 
         for key, text in legacy_opts:
@@ -7410,15 +8331,15 @@ if ($state_disable_defender_notifs -ne -1) { $disable_defender_notifs = ($state_
                 offvalue=False,
                 indicatoron=False,
                 font=("Consolas", 11, "bold"),
-                fg="#bfc9dc",
-                bg="#141922",
-                selectcolor="#141922",
-                activebackground="#202a3a",
+                fg="#d8dbe4",
+                bg="#18191e",
+                selectcolor="#18191e",
+                activebackground="#24262e",
                 activeforeground=WHITE,
                 relief='flat',
                 bd=1,
                 highlightthickness=1,
-                highlightbackground="#2a3347",
+                highlightbackground="#3a3d48",
                 highlightcolor=accent_cyan,
                 padx=12,
                 pady=8,
@@ -7430,8 +8351,8 @@ if ($state_disable_defender_notifs -ne -1) { $disable_defender_notifs = ($state_
             cb.pack(anchor='w', fill='x', pady=2)
             self._opt_checkbuttons[key] = cb
             self._opt_base_texts[key] = text
-            self._opt_default_fg[key] = "#bfc9dc"
-            self._opt_default_bg[key] = "#141922"
+            self._opt_default_fg[key] = "#d8dbe4"
+            self._opt_default_bg[key] = "#18191e"
             self._refresh_opt_checkbox_visual(key)
 
         prog_card = tk.Frame(right, bg=card_bg)
@@ -7443,7 +8364,7 @@ if ($state_disable_defender_notifs -ne -1) { $disable_defender_notifs = ($state_
 
         tk.Label(
             prog_inner,
-            text="STATUS DA OTIMIZACAO",
+            text="STATUS DA APLICAÇÃO",
             font=("Consolas", 12, "bold"),
             fg=YELLOW,
             bg=card_bg
@@ -7460,7 +8381,7 @@ if ($state_disable_defender_notifs -ne -1) { $disable_defender_notifs = ($state_
 
         tk.Label(
             prog_inner,
-            text="Acompanhe o progresso em tempo real durante a aplicacao dos modulos.",
+            text="Acompanhe o progresso em tempo real durante a aplicação dos ajustes selecionados.",
             font=("Consolas", 10),
             fg=WHITE2,
             bg=card_bg,
@@ -7486,7 +8407,7 @@ if ($state_disable_defender_notifs -ne -1) { $disable_defender_notifs = ($state_
 
         self._opt_btn = tk.Button(
             btn_inner,
-            text="APLICAR MÓDULOS MARCADOS",
+            text="APLICAR AJUSTES SELECIONADOS",
             font=("Consolas", 12, "bold"),
             bg="#8f1021",
             fg=WHITE,
@@ -7539,7 +8460,7 @@ if ($state_disable_defender_notifs -ne -1) { $disable_defender_notifs = ($state_
 
         self._opt_revert_btn = tk.Button(
             btn_inner,
-            text="↶  REVERTER OTIMIZAÇÕES GLOBAIS",
+            text="↶  REVERTER AJUSTES GLOBAIS",
             font=("Consolas", 10, "bold"),
             bg="#2a2a2f",
             fg=WHITE2,
@@ -7627,7 +8548,7 @@ if ($state_disable_defender_notifs -ne -1) { $disable_defender_notifs = ($state_
         self._legacy_opts_visible = not self._legacy_opts_visible
         if self._legacy_opts_visible:
             self._legacy_opts_frame.pack(fill='x', pady=(6, 0))
-            self._legacy_toggle_btn.configure(text="▾ Ocultar opções avançadas legadas")
+            self._legacy_toggle_btn.configure(text="▾ Ocultar opções avançadas (legado)")
             try:
                 if self._opt_page_canvas and self._opt_scroll_inner:
                     self.root.update_idletasks()
@@ -7641,7 +8562,7 @@ if ($state_disable_defender_notifs -ne -1) { $disable_defender_notifs = ($state_
                 pass
         else:
             self._legacy_opts_frame.pack_forget()
-            self._legacy_toggle_btn.configure(text="▸ Mostrar opções avançadas legadas")
+            self._legacy_toggle_btn.configure(text="▸ Mostrar opções avançadas (legado)")
 
     def _draw_progress(self, pct):
         self._prog_canvas.update_idletasks()
@@ -8405,13 +9326,15 @@ if ($state_disable_defender_notifs -ne -1) { $disable_defender_notifs = ($state_
         recs = profile.get('recommendations', [])
         if recs:
             for i, r in enumerate(recs, start=1):
-                pri = str(r.get('priority', 'INFO'))
-                cat = str(r.get('category', 'GERAL'))
-                action = str(r.get('action', 'Sem recomendação'))
-                detail = str(r.get('detail', '')).strip()
+                pri = str((r or {}).get('priority', 'INFO')).strip()
+                cat = str((r or {}).get('category', 'GERAL')).strip()
+                action = str((r or {}).get('action', 'Sem recomendação')).strip()
+                detail = str((r or {}).get('detail', '')).strip()
+
                 cat_u = cat.upper()
                 action_u = action.upper()
                 pri_u = pri.upper()
+
                 if pri_u.startswith('CRÍTICO') or pri_u.startswith('CRITICO'):
                     ptag = 'pri-critico'
                     dtag = 'rec-detail-bad'
@@ -9137,12 +10060,16 @@ if ($state_disable_defender_notifs -ne -1) { $disable_defender_notifs = ($state_
         default_state = {
             'score': 0.0,
             'power': False,
+            'mouse_keys': False,
             'mouse_raw': False,
+            'mouse_hover_zero': False,
+            'foreground_lock_zero': False,
             'usb_poll': False,
             'game_dvr_off': False,
             'menu_delay_zero': False,
             'system_resp_zero': False,
             'tcp_tuned': False,
+            'power_throttling_off': False,
             'games_task': False,
         }
 
@@ -9155,11 +10082,13 @@ if ($state_disable_defender_notifs -ne -1) { $disable_defender_notifs = ($state_
 $activeScheme = (powercfg /getactivescheme) -join " "
 
 $mouse = Get-ItemProperty -Path "HKCU:\Control Panel\Mouse" -ErrorAction SilentlyContinue
+$mouseKeys = Get-ItemProperty -Path "HKCU:\Control Panel\Accessibility\MouseKeys" -ErrorAction SilentlyContinue
 $usb = Get-ItemProperty -Path "HKLM:\SYSTEM\CurrentControlSet\Services\usbhid\Parameters" -ErrorAction SilentlyContinue
 $gcs = Get-ItemProperty -Path "HKCU:\System\GameConfigStore" -ErrorAction SilentlyContinue
 $desk = Get-ItemProperty -Path "HKCU:\Control Panel\Desktop" -ErrorAction SilentlyContinue
 $sysProfile = Get-ItemProperty -Path "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Multimedia\SystemProfile" -ErrorAction SilentlyContinue
 $gamesTask = Get-ItemProperty -Path "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Multimedia\SystemProfile\Tasks\Games" -ErrorAction SilentlyContinue
+$powerThrottle = Get-ItemProperty -Path "HKLM:\SYSTEM\CurrentControlSet\Control\Power\PowerThrottling" -ErrorAction SilentlyContinue
 
 $tcpTuned = $false
 $ifs = Get-ChildItem "HKLM:\SYSTEM\CurrentControlSet\Services\Tcpip\Parameters\Interfaces" -ErrorAction SilentlyContinue
@@ -9171,33 +10100,45 @@ foreach ($i in $ifs) {
     }
 }
 
-$power = $activeScheme -match "Ultimate Performance|High performance|Alto desempenho"
+$power = $activeScheme -match "Ultimate Performance|High performance|Alto desempenho|APPEX OPTIMIZER"
+$mouseKeysOn = ([string]($mouseKeys.Flags -as [string])) -eq "62"
 $mouseRaw = ($mouse.MouseSpeed -as [string]) -eq "0"
+$mouseHoverZero = ($mouse.MouseHoverTime -as [string]) -eq "0"
+$foregroundLockZero = ($desk.ForegroundLockTimeout -as [int]) -eq 0
 $usbPoll = ($usb.PollInterval -as [int]) -eq 1
 $gameDvrOff = ($gcs.GameDVR_Enabled -as [int]) -eq 0
 $menuZero = ($desk.MenuShowDelay -as [int]) -eq 0
 $sysRespZero = ($sysProfile.SystemResponsiveness -as [int]) -eq 0
+$powerThrottleOff = ($powerThrottle.PowerThrottlingOff -as [int]) -eq 1
 $gamesTaskOn = (($gamesTask.Priority -as [int]) -ge 6) -and (($gamesTask.'GPU Priority' -as [int]) -ge 8)
 
 $score = 0
 if ($power) { $score += 20 }
+if ($mouseKeysOn) { $score += 5 }
 if ($mouseRaw) { $score += 15 }
+if ($mouseHoverZero) { $score += 5 }
+if ($foregroundLockZero) { $score += 5 }
 if ($usbPoll) { $score += 15 }
 if ($gameDvrOff) { $score += 10 }
 if ($menuZero) { $score += 10 }
 if ($sysRespZero) { $score += 10 }
 if ($tcpTuned) { $score += 10 }
+if ($powerThrottleOff) { $score += 5 }
 if ($gamesTaskOn) { $score += 10 }
 
 [PSCustomObject]@{
     score = [math]::Min(100, $score)
     power = $power
+    mouse_keys = $mouseKeysOn
     mouse_raw = $mouseRaw
+    mouse_hover_zero = $mouseHoverZero
+    foreground_lock_zero = $foregroundLockZero
     usb_poll = $usbPoll
     game_dvr_off = $gameDvrOff
     menu_delay_zero = $menuZero
     system_resp_zero = $sysRespZero
     tcp_tuned = $tcpTuned
+    power_throttling_off = $powerThrottleOff
     games_task = $gamesTaskOn
 } | ConvertTo-Json -Compress
 '''
@@ -10123,8 +11064,8 @@ if ($gamesTaskOn) { $score += 10 }
         if not any(bool(v) for v in opts.values()):
             self._dlg_warn(
                 "Nenhuma opção selecionada",
-                "Marque pelo menos um módulo para aplicar.\n\n"
-                "Se você quer apenas remover os apps inúteis, marque a opção 'Remover apps inúteis e componentes da Microsoft'."
+                "Marque pelo menos um ajuste para aplicar.\n\n"
+                "Se você quer começar com algo seguro, marque 'Remover apps desnecessários (Xbox, Copilot, Widgets, OneDrive)'."
             )
             return
 
@@ -10158,12 +11099,39 @@ if ($gamesTaskOn) { $score += 10 }
         def _opt_label(key: str) -> str:
             return self._opt_base_texts.get(key, key)
 
+        def _opt_reason(key: str) -> str:
+            return {
+                'perf_power': 'Plano e limites de CPU já no perfil alvo',
+                'perf_power_delivery': 'PCIe/USB/disco já no perfil de energia avançada',
+                'remove_bloatware': 'Apps-alvo já ausentes no sistema',
+                'disable_services': 'Serviços-alvo já estavam desativados',
+                'perf_graphics': 'Prioridade GPU/CPU para jogos já aplicada',
+                'force_hags': 'HAGS já estava no estado alvo',
+                'perf_input': 'Input/Game Mode já no perfil de baixa latência',
+                'perf_network': 'Throughput/rede já no baseline otimizado',
+                'perf_timer': 'Timer de baixa latência já configurado',
+                'perf_nic': 'NIC ativa já em modo baixa latência',
+                'perf_tcp_latency': 'TCP low-latency já configurado',
+                'perf_kernel_sched': 'Kernel scheduler já no valor de foco',
+                'perf_mpo_fix': 'MPO já no modo de compatibilidade',
+                'perf_storage': 'Perfil de armazenamento/memória já otimizado',
+                'perf_bg_policies': 'Políticas de background já no perfil agressivo',
+                'perf_startup': 'Inicialização já limpa para apps pesados',
+                'perf_diag_tasks': 'Tarefas de diagnóstico já desativadas',
+                'perf_optional_features': 'Hyper-V/Sandbox/VMP/WSL já no estado alvo',
+                'perf_nic_power': 'Energia da NIC já no perfil agressivo',
+                'perf_legacy_components': 'WordPad/Área de Trabalho Remota já no estado alvo',
+                'perf_visuals': 'Efeitos visuais já em modo performance',
+            }.get(key, 'Detecção do sistema indica ajuste já aplicado')
+
         if selected_keys:
-            already_txt = "\n".join(f"• {_opt_label(k)}" for k in already_keys) if already_keys else "• Nenhuma"
+            already_txt = "\n".join(f"• {_opt_label(k)} — {_opt_reason(k)}" for k in already_keys) if already_keys else "• Nenhuma"
             pending_txt = "\n".join(f"• {_opt_label(k)}" for k in pending_keys) if pending_keys else "• Nenhuma"
             self._log(f"[INFO] Pré-verificação da otimização: {len(already_keys)} já ativos, {len(pending_keys)} pendentes.", "info")
             if already_keys:
                 self._log("[~] Já ativos: " + ", ".join(_opt_label(k) for k in already_keys), "info")
+                for k in already_keys:
+                    self._log(f"    • {_opt_label(k)}: {_opt_reason(k)}.", "info")
             if pending_keys:
                 self._log("[→] Ainda serão aplicados: " + ", ".join(_opt_label(k) for k in pending_keys), "info")
 
@@ -10199,7 +11167,7 @@ if ($gamesTaskOn) { $score += 10 }
         self._stop_junk_clean_button_animation()
         self._btn_optimize.configure(state='disabled', text="⏳  APLICANDO...")
         self._show_page('log')
-        self._set_status(f"Aplicando módulos pendentes ({len(pending_keys)}/{len(selected_keys)})...", RED)
+        self._set_status(f"Aplicando ajustes pendentes ({len(pending_keys)}/{len(selected_keys)})...", RED)
 
         threading.Thread(target=self._do_optimize, args=(opts, current_status), daemon=True).start()
 
@@ -10238,19 +11206,19 @@ if ($gamesTaskOn) { $score += 10 }
 
     def _optimize_done(self):
         self._running = False
-        self._opt_btn.configure(state='normal', text="⚡  APLICAR MARCADOS", bg=RED)
+        self._opt_btn.configure(state='normal', text="⚡  APLICAR AJUSTES", bg=RED)
         if self._opt_revert_btn:
-            self._opt_revert_btn.configure(state='normal', text='↶  REVERTER OTIMIZAÇÕES GLOBAIS')
+            self._opt_revert_btn.configure(state='normal', text='↶  REVERTER AJUSTES GLOBAIS')
         if self._junk_clean_btn and not self._junk_clean_running:
             self._junk_clean_btn.configure(state='normal')
             self._start_junk_clean_button_animation()
         self._btn_optimize.configure(state='normal', text="⚡  APLICAR MARCADOS")
         self._refresh_opt_modules_status_async()
         self._start_optimize_hero_animation()
-        self._set_status("Aplicação dos módulos concluída! Reinicie o PC.", GREEN)
+        self._set_status("Aplicação dos ajustes concluída! Reinicie o PC.", GREEN)
         self._dlg_info(
             "✅ APPEX OPTIMIZER — Concluído!",
-            "Módulos marcados aplicados com sucesso!\n\n"
+            "Ajustes selecionados aplicados com sucesso!\n\n"
             "Para aplicar TODAS as mudanças, reinicie o computador.\n\n"
             "Aumento de FPS esperado: 15-40% dependendo do hardware e jogos."
         )
@@ -10308,9 +11276,9 @@ if ($gamesTaskOn) { $score += 10 }
 
     def _finish_revert_optimize(self, ok):
         self._opt_revert_running = False
-        self._opt_btn.configure(state='normal', text='⚡  APLICAR MARCADOS', bg=RED)
+        self._opt_btn.configure(state='normal', text='⚡  APLICAR AJUSTES', bg=RED)
         if self._opt_revert_btn:
-            self._opt_revert_btn.configure(state='normal', text='↶  REVERTER OTIMIZAÇÕES GLOBAIS')
+            self._opt_revert_btn.configure(state='normal', text='↶  REVERTER AJUSTES GLOBAIS')
         if self._junk_clean_btn and not self._junk_clean_running:
             self._junk_clean_btn.configure(state='normal')
             self._start_junk_clean_button_animation()
@@ -10331,9 +11299,14 @@ if ($gamesTaskOn) { $score += 10 }
 def main():
     configure_windows_dpi_awareness()
 
-    # On Windows, check/request admin
-    if platform.system() == 'Windows' and not is_admin():
-        # Try to relaunch — if it fails, continue with limited mode
+    if '--enforce-persistent' in sys.argv:
+        # Compatibilidade com versoes antigas: se for chamado, apenas remove a tarefa e encerra.
+        optimizer = Optimizer(lambda *args, **kwargs: None, lambda *args, **kwargs: None, lambda *args, **kwargs: True)
+        optimizer._remove_persistence_task()
+        return
+
+    # On Windows, optional auto-elevation. Default keeps limited mode startup.
+    if platform.system() == 'Windows' and not is_admin() and should_auto_elevate_on_startup():
         try:
             relaunch_as_admin()
         except:

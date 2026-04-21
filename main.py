@@ -21,8 +21,11 @@ import csv
 import io
 import math
 import shutil
+import tempfile
+import zipfile
 import urllib.request
 import urllib.error
+import webbrowser
 from datetime import datetime
 
 _subprocess_run = subprocess.run
@@ -153,7 +156,6 @@ def configure_tk_quality(root):
 # ─── Hardware Detection ───────────────────────────────────────────────────────
 class HardwareDetector:
     def __init__(self):
-        self.info = {}
         self._scan_started_at = time.monotonic()
         self._scan_budget_sec = max(12.0, float((os.getenv('APPEX_HW_SCAN_BUDGET_SEC') or '32').strip() or '32'))
         self._ps_disabled = False
@@ -217,13 +219,16 @@ class HardwareDetector:
             if isinstance(value, (int, float)):
                 return int(value)
             txt = str(value).strip()
-            if txt.isdigit():
+            if not txt:
+                return default
+            try:
                 return int(txt)
-            return int(float(txt.replace(',', '.')))
+            except:
+                return int(float(txt.replace(',', '.')))
         except:
             return default
 
-    def _normalize_name(self, text):
+    def _normalize_key(self, text):
         if not text:
             return ""
         return re.sub(r'[^a-z0-9]+', '', str(text).lower())
@@ -231,11 +236,13 @@ class HardwareDetector:
     def _format_link_speed(self, speed_bps):
         v = self._as_int(speed_bps, 0)
         if v <= 0:
-            return "?"
+            return "N/A"
         if v >= 1_000_000_000:
             return f"{v / 1_000_000_000:.1f} Gbps"
         if v >= 1_000_000:
             return f"{v / 1_000_000:.0f} Mbps"
+        if v >= 1_000:
+            return f"{v / 1_000:.0f} Kbps"
         return f"{v} bps"
 
     def _detect_sensor_namespace(self):
@@ -952,6 +959,337 @@ class AIAnalyzer:
         profile['recommendations'] = recs
         return profile
 
+    def analyze_drivers(self, hw: dict, drivers: list) -> dict:
+        enable_external_ai = (os.getenv('APEX_ENABLE_EXTERNAL_AI') or '').strip().lower() in ('1', 'true', 'yes', 'on')
+
+        if enable_external_ai:
+            local_ai = self._analyze_drivers_local_ai_no_key(hw, drivers)
+            if local_ai:
+                local_ai['analysis_source'] = 'local-ai'
+                return local_ai
+
+            remote = self._analyze_drivers_remote(hw, drivers)
+            if remote:
+                remote['analysis_source'] = 'cloud-ai'
+                return remote
+
+        local = self._analyze_drivers_local(hw, drivers)
+        local['analysis_source'] = 'local-rules'
+        return local
+
+    def _normalize_driver_profile(self, data):
+        if not isinstance(data, dict):
+            return None
+
+        summary = str(data.get('summary', '')).strip()[:220]
+        if not summary:
+            summary = 'Análise de drivers concluída.'
+
+        recs_in = data.get('recommendations', [])
+        if not isinstance(recs_in, list):
+            recs_in = []
+
+        clean = []
+        for item in recs_in[:24]:
+            if not isinstance(item, dict):
+                continue
+            clean.append({
+                'priority': str(item.get('priority', 'INFO')).strip()[:20],
+                'category': str(item.get('category', 'GERAL')).strip()[:40],
+                'status': str(item.get('status', 'OK')).strip()[:28],
+                'current_version': str(item.get('current_version', '')).strip()[:80],
+                'best_version': str(item.get('best_version', '')).strip()[:120],
+                'action': str(item.get('action', '')).strip()[:220],
+                'detail': str(item.get('detail', '')).strip()[:360],
+                'device_name': str(item.get('device_name', '')).strip()[:160],
+                'manufacturer': str(item.get('manufacturer', '')).strip()[:120],
+            })
+
+        return {
+            'summary': summary,
+            'recommendations': clean,
+        }
+
+    def _analyze_drivers_remote(self, hw: dict, drivers: list):
+        api_key = (os.getenv('ANTHROPIC_API_KEY') or '').strip()
+        if not api_key:
+            return None
+
+        model = (os.getenv('APEX_AI_MODEL') or 'claude-3-5-sonnet-latest').strip()
+        timeout_s = int((os.getenv('APEX_AI_TIMEOUT_SEC') or '18').strip() or '18')
+
+        drivers_sample = list(drivers or [])[:120]
+        prompt = (
+            "Você é um especialista em drivers para performance de jogos no Windows. "
+            "Analise os drivers instalados e retorne SOMENTE JSON válido no formato: "
+            "{\"summary\":\"...\",\"recommendations\":[{"
+            "\"priority\":\"CRÍTICO|ALTO|MÉDIO|INFO\","
+            "\"category\":\"GPU|CHIPSET|REDE|AUDIO|ARMAZENAMENTO|OUTRO\","
+            "\"status\":\"...\","
+            "\"current_version\":\"...\","
+            "\"best_version\":\"...\","
+            "\"action\":\"...\","
+            "\"detail\":\"...\"}]} "
+            "Foque em melhor performance para jogos competitivos e recomende canal/linha de driver mais apropriado."
+        )
+
+        body = {
+            'model': model,
+            'max_tokens': 900,
+            'temperature': 0.15,
+            'messages': [
+                {
+                    'role': 'user',
+                    'content': [
+                        {
+                            'type': 'text',
+                            'text': (
+                                prompt
+                                + "\n\nHardware JSON:\n"
+                                + json.dumps(hw or {}, ensure_ascii=False)
+                                + "\n\nDrivers JSON:\n"
+                                + json.dumps(drivers_sample, ensure_ascii=False)
+                            )
+                        }
+                    ]
+                }
+            ]
+        }
+
+        try:
+            req = urllib.request.Request(
+                url='https://api.anthropic.com/v1/messages',
+                data=json.dumps(body).encode('utf-8'),
+                headers={
+                    'Content-Type': 'application/json',
+                    'x-api-key': api_key,
+                    'anthropic-version': '2023-06-01',
+                },
+                method='POST'
+            )
+
+            with urllib.request.urlopen(req, timeout=timeout_s) as resp:
+                raw = resp.read().decode('utf-8', errors='ignore')
+
+            payload = json.loads(raw)
+            content = payload.get('content', []) if isinstance(payload, dict) else []
+            text_chunks = []
+            for c in content:
+                if isinstance(c, dict) and c.get('type') == 'text':
+                    text_chunks.append(str(c.get('text', '')))
+
+            parsed = self._extract_json_object("\n".join(text_chunks))
+            return self._normalize_driver_profile(parsed)
+        except:
+            return None
+
+    def _analyze_drivers_local_ai_no_key(self, hw: dict, drivers: list):
+        base_url = (os.getenv('APEX_LOCAL_AI_URL') or 'http://127.0.0.1:11434').strip().rstrip('/')
+        model = (os.getenv('APEX_LOCAL_AI_MODEL') or 'llama3.1:8b-instruct').strip()
+        timeout_s = int((os.getenv('APEX_LOCAL_AI_TIMEOUT_SEC') or '8').strip() or '8')
+
+        drivers_sample = list(drivers or [])[:120]
+        prompt = (
+            "Você é um especialista em drivers de Windows para jogos. "
+            "Responda SOMENTE JSON válido no formato: "
+            "{\"summary\":\"...\",\"recommendations\":[{"
+            "\"priority\":\"CRÍTICO|ALTO|MÉDIO|INFO\","
+            "\"category\":\"GPU|CHIPSET|REDE|AUDIO|ARMAZENAMENTO|OUTRO\","
+            "\"status\":\"...\","
+            "\"current_version\":\"...\","
+            "\"best_version\":\"...\","
+            "\"action\":\"...\","
+            "\"detail\":\"...\"}]}"
+        )
+
+        body = {
+            'model': model,
+            'prompt': (
+                prompt
+                + "\n\nHardware JSON:\n"
+                + json.dumps(hw or {}, ensure_ascii=False)
+                + "\n\nDrivers JSON:\n"
+                + json.dumps(drivers_sample, ensure_ascii=False)
+            ),
+            'stream': False,
+            'format': 'json',
+            'options': {
+                'temperature': 0.15,
+            }
+        }
+
+        try:
+            req = urllib.request.Request(
+                url=f"{base_url}/api/generate",
+                data=json.dumps(body).encode('utf-8'),
+                headers={
+                    'Content-Type': 'application/json',
+                },
+                method='POST'
+            )
+
+            with urllib.request.urlopen(req, timeout=timeout_s) as resp:
+                raw = resp.read().decode('utf-8', errors='ignore')
+
+            payload = json.loads(raw)
+            text = ''
+            if isinstance(payload, dict):
+                text = str(payload.get('response', '') or '')
+
+            parsed = self._extract_json_object(text)
+            return self._normalize_driver_profile(parsed)
+        except:
+            return None
+
+    def _analyze_drivers_local(self, hw: dict, drivers: list) -> dict:
+        now = datetime.now()
+        hw = hw or {}
+        drivers = list(drivers or [])
+
+        def _parse_date(txt):
+            s = str(txt or '').strip()
+            if not s:
+                return None
+            for fmt in ('%Y-%m-%d', '%Y/%m/%d', '%d/%m/%Y', '%m/%d/%Y'):
+                try:
+                    return datetime.strptime(s[:10], fmt)
+                except:
+                    pass
+            if len(s) >= 8 and s[:8].isdigit():
+                try:
+                    return datetime.strptime(s[:8], '%Y%m%d')
+                except:
+                    return None
+            return None
+
+        def _version_key(v):
+            nums = re.findall(r'\d+', str(v or ''))
+            if not nums:
+                return (0,)
+            return tuple(int(x) for x in nums[:8])
+
+        def _detect_category(d):
+            cls = str(d.get('device_class', '')).lower()
+            name = str(d.get('device_name', '')).lower()
+            mfg = str(d.get('manufacturer', '')).lower()
+
+            if cls == 'display' or any(x in name for x in ('geforce', 'radeon', 'intel(r) arc', 'graphics')):
+                return 'GPU'
+            if cls in ('net', 'netclient', 'netservice', 'nettrans') or any(x in name for x in ('ethernet', 'wifi', 'wireless', 'network', 'intel(r) i225', 'realtek pcie gbe')):
+                return 'REDE'
+            if cls in ('media', 'audioendpoint', 'sound') or any(x in name for x in ('audio', 'realtek high definition', 'nahimic')):
+                return 'AUDIO'
+            if cls in ('hdc', 'scsiadapter', 'storage', 'storport') or any(x in name for x in ('nvme', 'sata', 'ahci', 'raid', 'storage controller')):
+                return 'ARMAZENAMENTO'
+            if cls in ('system', 'processor') or any(x in name for x in ('chipset', 'smbus', 'pci express root', 'management engine', 'amd psp', 'gpio controller')):
+                return 'CHIPSET'
+            return 'OUTRO'
+
+        grouped = {'GPU': [], 'CHIPSET': [], 'REDE': [], 'AUDIO': [], 'ARMAZENAMENTO': []}
+        for d in drivers:
+            cat = _detect_category(d)
+            if cat in grouped:
+                grouped[cat].append(d)
+
+        recs = []
+        thresholds = {
+            'GPU': 180,
+            'CHIPSET': 365,
+            'REDE': 365,
+            'AUDIO': 540,
+            'ARMAZENAMENTO': 540,
+        }
+
+        cpu_name = str(hw.get('cpu_name', '')).lower()
+        for cat in ('GPU', 'CHIPSET', 'REDE', 'AUDIO', 'ARMAZENAMENTO'):
+            items = grouped.get(cat, [])
+            if not items:
+                recs.append({
+                    'priority': 'CRÍTICO',
+                    'category': cat,
+                    'status': 'Categoria não detectada no inventário.',
+                    'current_version': '-',
+                    'best_version': 'Instalar driver oficial mais recente do fabricante',
+                    'action': f'Instalar/atualizar {cat} pelo fabricante oficial.',
+                    'detail': 'Sem esse driver adequado, você pode perder FPS e estabilidade.'
+                })
+                continue
+
+            newest = sorted(
+                items,
+                key=lambda d: (_parse_date(d.get('driver_date')) or datetime(2000, 1, 1), _version_key(d.get('driver_version'))),
+                reverse=True
+            )[0]
+
+            dname = str(newest.get('device_name', '') or 'Dispositivo')
+            mfg = str(newest.get('manufacturer', '') or 'Fabricante desconhecido')
+            ver = str(newest.get('driver_version', '') or '-')
+            ddate = _parse_date(newest.get('driver_date'))
+            age_days = (now - ddate).days if ddate else None
+            age_txt = f'{age_days} dias' if isinstance(age_days, int) and age_days >= 0 else 'data indisponível'
+
+            best_hint = 'Versão mais recente estável/WHQL do fabricante.'
+            m = mfg.lower() + ' ' + dname.lower()
+            if cat == 'GPU':
+                if 'nvidia' in m or 'geforce' in m:
+                    best_hint = 'NVIDIA Game Ready Driver (última WHQL estável).'
+                elif 'amd' in m or 'radeon' in m:
+                    best_hint = 'AMD Software Adrenalin (última WHQL estável).'
+                elif 'intel' in m or 'arc' in m or 'iris' in m:
+                    best_hint = 'Intel Graphics Driver DCH mais recente (Arc/Iris/Xe).'
+            elif cat == 'CHIPSET':
+                if 'amd' in cpu_name:
+                    best_hint = 'AMD Chipset Driver mais recente para sua plataforma (AM4/AM5).'
+                elif 'intel' in cpu_name:
+                    best_hint = 'Intel Chipset INF + Intel ME mais recentes do fabricante/Intel.'
+            elif cat == 'REDE':
+                if 'intel' in m:
+                    best_hint = 'Intel Ethernet/Wi-Fi Driver mais recente (PROSet/Wireless).'
+                elif 'realtek' in m:
+                    best_hint = 'Realtek LAN/Wi-Fi Driver mais recente do OEM/fabricante.'
+            elif cat == 'ARMAZENAMENTO':
+                best_hint = 'Driver NVMe/SATA/RAID mais recente e estável do fabricante/OEM.'
+            elif cat == 'AUDIO':
+                best_hint = 'Driver de áudio OEM mais recente (Realtek/Conexant/Nahimic).'
+
+            priority = 'INFO'
+            status = f'{dname} | {mfg} | data {age_txt}'
+            best_version = ver
+            action = 'Melhor driver já instalado.'
+            detail = 'Nenhuma atualização crítica necessária para desempenho neste componente.'
+
+            if 'microsoft' in mfg.lower() and cat in ('GPU', 'CHIPSET', 'REDE', 'ARMAZENAMENTO'):
+                priority = 'ALTO'
+                best_version = best_hint
+                action = f'Substituir driver genérico da Microsoft por driver oficial de {cat}.'
+                detail = 'Drivers genéricos podem reduzir desempenho e recursos avançados em jogos.'
+            elif isinstance(age_days, int) and age_days > thresholds.get(cat, 365):
+                priority = 'MÉDIO' if cat in ('AUDIO', 'ARMAZENAMENTO') else 'ALTO'
+                best_version = best_hint
+                action = f'Atualizar {cat} para a linha mais recente recomendada.'
+                detail = f'Driver atual está relativamente antigo ({age_txt}) para foco em performance competitiva.'
+
+            recs.append({
+                'priority': priority,
+                'category': cat,
+                'status': status,
+                'current_version': ver,
+                'best_version': best_version,
+                'action': action,
+                'detail': detail,
+                'device_name': dname,
+                'manufacturer': mfg,
+            })
+
+        high = sum(1 for r in recs if str(r.get('priority', '')).upper() in ('CRÍTICO', 'CRITICO', 'ALTO'))
+        med = sum(1 for r in recs if str(r.get('priority', '')).upper() == 'MÉDIO')
+        summary = f'Varredura de drivers concluída: {len(drivers)} entradas, {high} pontos críticos/altos e {med} médios.'
+
+        return {
+            'summary': summary,
+            'recommendations': recs,
+        }
+
 # ─── Optimization Modules ─────────────────────────────────────────────────────
 class Optimizer:
     def __init__(self, log_cb, progress_cb, ask_cb):
@@ -984,6 +1322,45 @@ class Optimizer:
         except:
             return False
 
+    def _services_snapshot(self, names):
+        names = [str(n).strip() for n in (names or []) if str(n).strip()]
+        if not names:
+            return {}
+
+        escaped = ','.join(f'"{n.replace("\"", "")}"' for n in names)
+        script = (
+            f'$names = @({escaped}); '
+            'Get-CimInstance Win32_Service -ErrorAction SilentlyContinue | '
+            'Where-Object { $names -contains $_.Name } | '
+            'Select-Object Name, StartMode, State'
+        )
+
+        try:
+            rows = self._run_ps_json(script, timeout=20)
+        except Exception:
+            rows = []
+
+        snap = {}
+        for row in rows or []:
+            if not isinstance(row, dict):
+                continue
+            name = str(row.get('Name', '')).strip()
+            if not name:
+                continue
+            snap[name] = {
+                'start_mode': str(row.get('StartMode', '')).strip().lower(),
+                'state': str(row.get('State', '')).strip().lower(),
+            }
+        return snap
+
+    def _service_already_disabled(self, snapshot: dict, name: str) -> bool:
+        info = (snapshot or {}).get(name)
+        if not isinstance(info, dict):
+            return False
+        start_mode = str(info.get('start_mode', '')).lower()
+        state = str(info.get('state', '')).lower()
+        return start_mode == 'disabled' and state != 'running'
+
     def set_state_flag(self, name: str, enabled: bool):
         try:
             val = 1 if bool(enabled) else 0
@@ -1003,33 +1380,82 @@ class Optimizer:
     def apply_power_plan(self):
         self.log("[⚡] Configurando plano de energia máximo...", "head")
 
-        # Desbloquear plano oculto Ultimate Performance
-        self.run_ps(
-            'powercfg -duplicatescheme e9a42b02-d5df-448d-aa00-03f14749eb61',
-            "Desbloquear Ultimate Performance"
-        )
-        time.sleep(0.5)
+        def _list_power_plans():
+            out = subprocess.run(
+                ['powercfg', '/list'],
+                capture_output=True, text=True, timeout=10
+            )
+            plans = []
+            for line in (out.stdout or '').splitlines():
+                m_guid = re.search(r'([0-9a-fA-F-]{36})', line)
+                if not m_guid:
+                    continue
+                m_name = re.search(r'\((.*?)\)', line)
+                plans.append({
+                    'guid': m_guid.group(1),
+                    'name': m_name.group(1).strip() if m_name else ''
+                })
+            return plans
 
-        # Obter e ativar Ultimate Performance
-        r = subprocess.run(
-            ['powercfg', '/list'],
-            capture_output=True, text=True, timeout=10
-        )
-        guid = None
-        for line in r.stdout.split('\n'):
-            if 'Ultimate' in line or 'Desempenho Máximo' in line or 'alto desempenho' in line.lower():
-                m = re.search(r'([0-9a-fA-F-]{36})', line)
-                if m:
-                    guid = m.group(1)
+        plan_name = f"{APP_NAME} - MAX FPS"
+        before = _list_power_plans()
+        before_guids = {p['guid'].lower() for p in before}
+
+        # Reutiliza plano já existente com nome do app; senão cria um novo com base no Ultimate.
+        target_guid = None
+        for p in before:
+            if p.get('name', '').strip().lower() == plan_name.lower():
+                target_guid = p['guid']
+                break
+
+        if not target_guid:
+            self.run_ps(
+                'powercfg -duplicatescheme e9a42b02-d5df-448d-aa00-03f14749eb61',
+                "Criar plano do app"
+            )
+            time.sleep(0.5)
+
+            after_create = _list_power_plans()
+            for p in after_create:
+                g = p.get('guid', '').lower()
+                if g and g not in before_guids:
+                    target_guid = p['guid']
                     break
 
-        if guid:
-            self.run_cmd(f'powercfg /setactive {guid}', "Ativar Ultimate Performance")
-            self.log(f"[✓] Plano Ultimate Performance ativado: {guid}", "ok")
+            if not target_guid:
+                for p in after_create:
+                    n = p.get('name', '').lower()
+                    if 'ultimate' in n or 'desempenho máximo' in n or 'alto desempenho' in n:
+                        target_guid = p['guid']
+                        break
+
+        if target_guid:
+            self.run_cmd(f'powercfg /changename {target_guid} "{plan_name}"', "Nomear plano do app")
+            self.run_cmd(f'powercfg /setactive {target_guid}', "Ativar plano do app")
+            self.log(f"[✓] Plano ativo do app: {plan_name} ({target_guid})", "ok")
+
+            # Remove todos os outros planos, mantendo somente o plano criado pelo app.
+            deleted = 0
+            failed = 0
+            current_plans = _list_power_plans()
+            for p in current_plans:
+                guid = p.get('guid', '')
+                if not guid or guid.lower() == target_guid.lower():
+                    continue
+                r_del = subprocess.run(
+                    ['powercfg', '/delete', guid],
+                    capture_output=True, text=True, timeout=10
+                )
+                if r_del.returncode == 0:
+                    deleted += 1
+                else:
+                    failed += 1
+
+            self.log(f"[INFO] Planos removidos: {deleted}; não removidos: {failed}", "info")
         else:
-            # Fallback para High Performance
+            # Fallback para High Performance se não conseguir criar/descobrir o plano do app.
             self.run_cmd('powercfg /setactive 8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c')
-            self.log("[✓] Plano Alto Desempenho ativado (fallback)", "ok")
+            self.log("[AVISO] Não foi possível preparar plano exclusivo do app; usando Alto Desempenho.", "warn")
 
         # Definir mínimo/máximo de CPU para 100%
         self.run_ps(
@@ -1113,9 +1539,40 @@ class Optimizer:
             "LinkedInforWindows",
         ]
 
-        removed = 0
-        for app in apps:
-            r = subprocess.run(
+        try:
+            scan = self._run_ps_json(
+                '$installed = @(Get-AppxPackage -AllUsers | Select-Object -ExpandProperty Name); '
+                '$provisioned = @(Get-AppxProvisionedPackage -Online | Select-Object -ExpandProperty DisplayName); '
+                '[PSCustomObject]@{ installed = $installed; provisioned = $provisioned }',
+                timeout=40
+            )
+            row = scan[0] if scan and isinstance(scan[0], dict) else {}
+            installed_names = row.get('installed', [])
+            provisioned_names = row.get('provisioned', [])
+            if isinstance(installed_names, str):
+                installed_names = [installed_names]
+            if isinstance(provisioned_names, str):
+                provisioned_names = [provisioned_names]
+        except Exception:
+            installed_names = []
+            provisioned_names = []
+
+        installed_norm = [str(x).lower() for x in (installed_names or [])]
+        provisioned_norm = [str(x).lower() for x in (provisioned_names or [])]
+
+        def _exists(target: str) -> bool:
+            t = target.lower()
+            return any(t in name for name in installed_norm) or any(t in name for name in provisioned_norm)
+
+        pending_apps = [app for app in apps if _exists(app)]
+        already_removed = len(apps) - len(pending_apps)
+
+        if already_removed > 0:
+            self.log(f"[~] {already_removed}/{len(apps)} apps já estavam removidos; pulando.", "info")
+
+        processed = 0
+        for app in pending_apps:
+            subprocess.run(
                 ['powershell', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
                  '-Command',
                  f'Get-AppxPackage -AllUsers "*{app}*" | Remove-AppxPackage -AllUsers -ErrorAction SilentlyContinue; '
@@ -1123,9 +1580,9 @@ class Optimizer:
                  f'Remove-AppxProvisionedPackage -Online -ErrorAction SilentlyContinue'],
                 capture_output=True, text=True, timeout=30
             )
-            removed += 1
-            if removed % 5 == 0:
-                self.log(f"  → Removidos {removed}/{len(apps)} apps...", "info")
+            processed += 1
+            if processed % 5 == 0 or processed == len(pending_apps):
+                self.log(f"  → Remoção em andamento: {processed}/{len(pending_apps)} apps pendentes...", "info")
 
         # Remover executável do OneDrive
         self.run_cmd(
@@ -1135,7 +1592,10 @@ class Optimizer:
             "Remover OneDrive"
         )
 
-        self.log(f"[✓] {len(apps)} apps processados/removidos", "ok")
+        if pending_apps:
+            self.log(f"[✓] Remoção concluída: {len(pending_apps)} apps pendentes processados", "ok")
+        else:
+            self.log("[✓] Nenhum app pendente para remover (todos já estavam ausentes)", "ok")
 
         # Políticas para reduzir recursos de IA no shell do Windows (quando suportado).
         self.run_ps(
@@ -1171,14 +1631,27 @@ class Optimizer:
         if disable_print_spooler:
             services['Spooler'] = 'Print Spooler'
 
+        snapshot = self._services_snapshot(list(services.keys()))
+        skipped = 0
+        changed = 0
+
         for svc, name in services.items():
+            if self._service_already_disabled(snapshot, svc):
+                skipped += 1
+                self.log(f"  [~] {name} já estava desativado; pulando", "info")
+                continue
+
             r = subprocess.run(
                 ['sc', 'config', svc, 'start=', 'disabled'],
                 capture_output=True, text=True, timeout=10
             )
             subprocess.run(['sc', 'stop', svc], capture_output=True, text=True, timeout=10)
             status = "✓" if r.returncode == 0 else "~"
+            if r.returncode == 0:
+                changed += 1
             self.log(f"  [{status}] {name}", "ok" if r.returncode == 0 else "warn")
+
+        self.log(f"[INFO] Serviços: {changed} alterados, {skipped} já estavam desativados.", "info")
 
         self.progress(38)
 
@@ -1430,12 +1903,57 @@ Write-Output "OK"
         self.progress(95)
 
     # ── Full optimization sequence ─────────────────────────────────────────────
-    def run_full(self, options: dict):
+    def run_full(self, options: dict, current_status: dict = None):
         self.log("═" * 55, "sep")
         self.log(f"  APPEX OPTIMIZER — INICIANDO OTIMIZAÇÃO UNIVERSAL", "head")
         self.log(f"  {datetime.now().strftime('%d/%m/%Y %H:%M:%S')}", "info")
         self.log("  Modo universal: sem preset por jogo, foco em compatibilidade e FPS estável.", "info")
         self.log("═" * 55, "sep")
+
+        current_status = dict(current_status or {})
+
+        def _is_active(key: str) -> bool:
+            return bool(current_status.get(key, False))
+
+        def _module_label(key: str) -> str:
+            return {
+                'perf_power': 'Plano de energia máximo',
+                'remove_bloatware': 'Remover apps inúteis',
+                'disable_services': 'Desativar serviços desnecessários',
+                'perf_graphics': 'Prioridade GPU/CPU para jogos',
+                'force_hags': 'HAGS',
+                'perf_input': 'Perfil de input seguro',
+                'perf_runtime_priority': 'Prioridade automática de runtime',
+                'perf_network': 'Rede otimizada para jogos',
+                'perf_nic': 'Baixa latência na NIC',
+                'perf_tcp_latency': 'TCP de baixa latência',
+                'perf_kernel_sched': 'Escalonador do kernel',
+                'perf_mpo_fix': 'Correção MPO',
+                'perf_storage': 'Limpeza de temporários e memória segura',
+                'perf_visuals': 'Efeitos visuais focados em performance',
+                'perf_stability': 'Estabilidade/throughput do sistema',
+                'disable_wu': 'Desativar Windows Update',
+                'disable_core_isolation': 'Desativar isolamento de núcleo',
+                'disable_spooler': 'Desativar Print Spooler',
+                'disable_defender': 'Desativar Defender',
+                'disable_defender_notifs': 'Desativar notificações do Defender',
+            }.get(key, key)
+
+        selected_keys = [k for k, enabled in (options or {}).items() if bool(enabled)]
+        already_keys = [k for k in selected_keys if _is_active(k)]
+        pending_keys = [k for k in selected_keys if not _is_active(k)]
+
+        if selected_keys:
+            self.log(f"[INFO] Pré-verificação: {len(already_keys)} já ativos, {len(pending_keys)} pendentes.", "info")
+            if already_keys:
+                self.log("[~] Já ativos: " + ", ".join(_module_label(k) for k in already_keys), "info")
+            if pending_keys:
+                self.log("[→] Ainda serão aplicados: " + ", ".join(_module_label(k) for k in pending_keys), "info")
+
+        if selected_keys and not pending_keys:
+            self.log("[~] Tudo que foi marcado já estava aplicado. Nada a fazer.", "warn")
+            self.progress(100)
+            return
 
         # Compatibilidade retroativa: se nenhuma opção for fornecida, habilitar todos os módulos seguros.
         if not options:
@@ -1460,67 +1978,120 @@ Write-Output "OK"
             }
 
         if options.get('perf_power', False):
-            self.apply_power_plan()
+            if _is_active('perf_power'):
+                self.log("[~] Plano de energia já estava otimizado; pulando.", "info")
+                self.progress(10)
+            else:
+                self.apply_power_plan()
         else:
             self.progress(18)
 
         if options.get('remove_bloatware', False):
-            self.remove_bloatware()
+            if _is_active('remove_bloatware'):
+                self.log("[~] Remoção de bloatware já aplicada; pulando.", "info")
+                self.progress(25)
+            else:
+                self.remove_bloatware()
         else:
             self.progress(25)
 
         if options.get('disable_services', False):
-            self.disable_services(disable_print_spooler=options.get('disable_spooler', False))
+            if _is_active('disable_services'):
+                self.log("[~] Serviços desnecessários já estavam desativados; pulando.", "info")
+                self.progress(38)
+            else:
+                self.disable_services(disable_print_spooler=options.get('disable_spooler', False))
         else:
             self.progress(38)
 
         if options.get('perf_graphics', False):
-            self.apply_safe_gpu_profile(enable_hags=options.get('force_hags', False))
+            if _is_active('perf_graphics') and (not options.get('force_hags', False) or _is_active('force_hags')):
+                self.log("[~] Perfil de GPU já estava otimizado; pulando.", "info")
+                self.progress(34)
+            else:
+                self.apply_safe_gpu_profile(enable_hags=options.get('force_hags', False))
         else:
             self.progress(34)
 
         if options.get('perf_input', False):
-            self.apply_safe_input_profile()
+            if _is_active('perf_input'):
+                self.log("[~] Perfil de input já estava otimizado; pulando.", "info")
+                self.progress(50)
+            else:
+                self.apply_safe_input_profile()
         else:
             self.progress(50)
 
         if options.get('perf_runtime_priority', False):
-            self.apply_runtime_priority_profile()
+            if _is_active('perf_runtime_priority'):
+                self.log("[~] Prioridade automática de runtime já estava ativa; pulando.", "info")
+            else:
+                self.apply_runtime_priority_profile()
 
         if options.get('perf_network', False):
-            self.apply_network_tweaks(disable_windows_update=False, set_global_dns=False)
+            if _is_active('perf_network'):
+                self.log("[~] Ajustes de rede já estavam aplicados; pulando.", "info")
+                self.progress(78)
+            else:
+                self.apply_network_tweaks(disable_windows_update=False, set_global_dns=False)
         else:
             self.progress(66)
 
         if options.get('perf_nic', False):
-            self.apply_nic_low_latency_profile()
+            if _is_active('perf_nic'):
+                self.log("[~] Perfil de NIC já estava aplicado; pulando.", "info")
+            else:
+                self.apply_nic_low_latency_profile()
 
         if options.get('perf_tcp_latency', False):
-            self.apply_tcp_low_latency_profile()
+            if _is_active('perf_tcp_latency'):
+                self.log("[~] TCP de baixa latência já estava aplicado; pulando.", "info")
+            else:
+                self.apply_tcp_low_latency_profile()
 
         if options.get('perf_kernel_sched', False):
-            self.apply_kernel_scheduler_profile()
+            if _is_active('perf_kernel_sched'):
+                self.log("[~] Escalonador do kernel já estava otimizado; pulando.", "info")
+            else:
+                self.apply_kernel_scheduler_profile()
 
         if options.get('perf_mpo_fix', False):
-            self.apply_mpo_disable_profile()
+            if _is_active('perf_mpo_fix'):
+                self.log("[~] Correção MPO já estava aplicada; pulando.", "info")
+            else:
+                self.apply_mpo_disable_profile()
 
         if options.get('perf_storage', False):
-            self.apply_safe_storage_profile()
+            if _is_active('perf_storage'):
+                self.log("[~] Limpeza de temporários e memória segura já estavam aplicadas; pulando.", "info")
+                self.progress(82)
+            else:
+                self.apply_safe_storage_profile()
         else:
             self.progress(82)
 
         if options.get('perf_visuals', False):
-            self.apply_visual_tweaks()
+            if _is_active('perf_visuals'):
+                self.log("[~] Ajustes visuais já estavam aplicados; pulando.", "info")
+                self.progress(94)
+            else:
+                self.apply_visual_tweaks()
         else:
             self.progress(94)
 
         if options.get('perf_stability', False):
-            self.apply_safe_stability_profile()
-        self.apply_legacy_advanced_options(options)
+            if _is_active('perf_stability'):
+                self.log("[~] Ajustes de estabilidade já estavam aplicados; pulando.", "info")
+                self.progress(98)
+            else:
+                self.apply_safe_stability_profile()
+        self.apply_legacy_advanced_options(options, current_status=current_status)
 
         # Persistir marcadores de estado dos módulos para tornar a verificação pós-reinicialização confiável.
         state_flags = {
             'perf_power': bool(options.get('perf_power', False)),
+            'remove_bloatware': bool(options.get('remove_bloatware', False)),
+            'disable_services': bool(options.get('disable_services', False)),
             'perf_graphics': bool(options.get('perf_graphics', False)),
             'force_hags': bool(options.get('force_hags', False)),
             'perf_input': bool(options.get('perf_input', False)),
@@ -1684,66 +2255,94 @@ Write-Output "OK"
         )
         self.log("[✓] MPO desativado (requer reinício)", "ok")
 
-    def apply_legacy_advanced_options(self, options: dict):
+    def apply_legacy_advanced_options(self, options: dict, current_status: dict = None):
         # Manter compatibilidade com opções legadas de versões anteriores.
         if not options:
             return
 
+        current_status = dict(current_status or {})
+
+        def _active(key: str) -> bool:
+            return bool(current_status.get(key, False))
+
         if options.get('disable_spooler', False):
-            self.log("[⚙ï¸] Opção legada: desativando Print Spooler...", "info")
-            subprocess.run(['sc', 'config', 'Spooler', 'start=', 'disabled'], capture_output=True, text=True, timeout=10)
-            subprocess.run(['sc', 'stop', 'Spooler'], capture_output=True, text=True, timeout=10)
+            if _active('disable_spooler'):
+                self.log("[~] Print Spooler já estava desativado; pulando.", "info")
+            else:
+                spooler_state = self._services_snapshot(['Spooler'])
+                if self._service_already_disabled(spooler_state, 'Spooler'):
+                    self.log("[~] Print Spooler já estava desativado; pulando.", "info")
+                else:
+                    self.log("[⚙ï¸] Opção legada: desativando Print Spooler...", "info")
+                    subprocess.run(['sc', 'config', 'Spooler', 'start=', 'disabled'], capture_output=True, text=True, timeout=10)
+                    subprocess.run(['sc', 'stop', 'Spooler'], capture_output=True, text=True, timeout=10)
 
         if options.get('disable_wu', False):
-            self.log("[⚙ï¸] Opção legada: desativando Windows Update...", "warn")
-            services_wu = ['wuauserv', 'WaaSMedicSvc', 'UsoSvc', 'DoSvc']
-            for svc in services_wu:
-                subprocess.run(['sc', 'config', svc, 'start=', 'disabled'], capture_output=True, timeout=10)
-                subprocess.run(['sc', 'stop', svc], capture_output=True, timeout=10)
-            self.run_ps(
-                '$pRoot = "HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows\\WindowsUpdate"; '
-                '$pAu = "$pRoot\\AU"; '
-                'If (-Not (Test-Path $pRoot)) { New-Item -Path $pRoot -Force | Out-Null }; '
-                'If (-Not (Test-Path $pAu)) { New-Item -Path $pAu -Force | Out-Null }; '
-                'Set-ItemProperty -Path $pAu -Name "NoAutoUpdate" -Value 1 -Type DWord -Force; '
-                'Set-ItemProperty -Path $pAu -Name "AUOptions" -Value 1 -Type DWord -Force; '
-                'Set-ItemProperty -Path $pRoot -Name "SetDisableUXWUAccess" -Value 1 -Type DWord -Force; '
-                '$tasks = @( '
-                '  "\\Microsoft\\Windows\\WindowsUpdate\\Scheduled Start", '
-                '  "\\Microsoft\\Windows\\UpdateOrchestrator\\Schedule Scan", '
-                '  "\\Microsoft\\Windows\\UpdateOrchestrator\\USO_UxBroker", '
-                '  "\\Microsoft\\Windows\\UpdateOrchestrator\\UpdateModelTask" '
-                '); '
-                'foreach ($t in $tasks) { schtasks /Change /TN $t /Disable 2>$null | Out-Null }',
-                "Desativar WU policy"
-            )
-            self.log("[✓] WU persistente: serviços + policy + tarefas de update desativadas", "ok")
+            if _active('disable_wu'):
+                self.log("[~] Windows Update já estava desativado; pulando.", "info")
+            else:
+                self.log("[⚙ï¸] Opção legada: desativando Windows Update...", "warn")
+                services_wu = ['wuauserv', 'WaaSMedicSvc', 'UsoSvc', 'DoSvc']
+                wu_snapshot = self._services_snapshot(services_wu)
+                for svc in services_wu:
+                    if self._service_already_disabled(wu_snapshot, svc):
+                        self.log(f"  [~] {svc} já estava desativado; pulando", "info")
+                        continue
+                    subprocess.run(['sc', 'config', svc, 'start=', 'disabled'], capture_output=True, timeout=10)
+                    subprocess.run(['sc', 'stop', svc], capture_output=True, timeout=10)
+                self.run_ps(
+                    '$pRoot = "HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows\\WindowsUpdate"; '
+                    '$pAu = "$pRoot\\AU"; '
+                    'If (-Not (Test-Path $pRoot)) { New-Item -Path $pRoot -Force | Out-Null }; '
+                    'If (-Not (Test-Path $pAu)) { New-Item -Path $pAu -Force | Out-Null }; '
+                    'Set-ItemProperty -Path $pAu -Name "NoAutoUpdate" -Value 1 -Type DWord -Force; '
+                    'Set-ItemProperty -Path $pAu -Name "AUOptions" -Value 1 -Type DWord -Force; '
+                    'Set-ItemProperty -Path $pRoot -Name "SetDisableUXWUAccess" -Value 1 -Type DWord -Force; '
+                    '$tasks = @( '
+                    '  "\\Microsoft\\Windows\\WindowsUpdate\\Scheduled Start", '
+                    '  "\\Microsoft\\Windows\\UpdateOrchestrator\\Schedule Scan", '
+                    '  "\\Microsoft\\Windows\\UpdateOrchestrator\\USO_UxBroker", '
+                    '  "\\Microsoft\\Windows\\UpdateOrchestrator\\UpdateModelTask" '
+                    '); '
+                    'foreach ($t in $tasks) { schtasks /Change /TN $t /Disable 2>$null | Out-Null }',
+                    "Desativar WU policy"
+                )
+                self.log("[✓] WU persistente: serviços + policy + tarefas de update desativadas", "ok")
 
         if options.get('disable_defender_notifs', True):
-            self.run_ps(
-                '$p = "HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows Defender\\UX Configuration"; '
-                'If (-Not (Test-Path $p)) { New-Item -Path $p -Force | Out-Null }; '
-                'Set-ItemProperty -Path $p -Name "Notification_Suppress" -Value 1 -Force',
-                "Desativar notificações Defender"
-            )
+            if _active('disable_defender_notifs'):
+                self.log("[~] Notificações do Defender já estavam desativadas; pulando.", "info")
+            else:
+                self.run_ps(
+                    '$p = "HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows Defender\\UX Configuration"; '
+                    'If (-Not (Test-Path $p)) { New-Item -Path $p -Force | Out-Null }; '
+                    'Set-ItemProperty -Path $p -Name "Notification_Suppress" -Value 1 -Force',
+                    "Desativar notificações Defender"
+                )
 
         if options.get('disable_core_isolation', False):
-            self.run_ps(
-                '$p = "HKLM:\\SYSTEM\\CurrentControlSet\\Control\\DeviceGuard\\Scenarios\\HypervisorEnforcedCodeIntegrity"; '
-                'If (-Not (Test-Path $p)) { New-Item -Path $p -Force | Out-Null }; '
-                'Set-ItemProperty -Path $p -Name "Enabled" -Value 0 -Force -ErrorAction SilentlyContinue',
-                "Desativar isolamento de núcleo"
-            )
+            if _active('disable_core_isolation'):
+                self.log("[~] Isolamento de núcleo já estava desativado; pulando.", "info")
+            else:
+                self.run_ps(
+                    '$p = "HKLM:\\SYSTEM\\CurrentControlSet\\Control\\DeviceGuard\\Scenarios\\HypervisorEnforcedCodeIntegrity"; '
+                    'If (-Not (Test-Path $p)) { New-Item -Path $p -Force | Out-Null }; '
+                    'Set-ItemProperty -Path $p -Name "Enabled" -Value 0 -Force -ErrorAction SilentlyContinue',
+                    "Desativar isolamento de núcleo"
+                )
 
         if options.get('disable_defender', False):
-            self.run_ps(
-                '$p = "HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows Defender"; '
-                'If (-Not (Test-Path $p)) { New-Item -Path $p -Force | Out-Null }; '
-                'Set-ItemProperty -Path $p -Name "DisableAntiSpyware" -Value 1 -Force; '
-                'Set-ItemProperty -Path "HKLM:\\SOFTWARE\\Microsoft\\Windows Defender\\Features" '
-                '-Name "TamperProtection" -Value 0 -Force -ErrorAction SilentlyContinue',
-                "Desativar Defender"
-            )
+            if _active('disable_defender'):
+                self.log("[~] Windows Defender já estava desativado; pulando.", "info")
+            else:
+                self.run_ps(
+                    '$p = "HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows Defender"; '
+                    'If (-Not (Test-Path $p)) { New-Item -Path $p -Force | Out-Null }; '
+                    'Set-ItemProperty -Path $p -Name "DisableAntiSpyware" -Value 1 -Force; '
+                    'Set-ItemProperty -Path "HKLM:\\SOFTWARE\\Microsoft\\Windows Defender\\Features" '
+                    '-Name "TamperProtection" -Value 0 -Force -ErrorAction SilentlyContinue',
+                    "Desativar Defender"
+                )
 
     def revert_full(self):
         self.log("═" * 55, "sep")
@@ -1837,15 +2436,20 @@ Write-Output "OK"
         # Limpar marcadores persistidos dos módulos após reversão global bem-sucedida.
         self.set_state_flags({
             'perf_power': False,
+            'remove_bloatware': False,
+            'disable_services': False,
             'perf_graphics': False,
             'force_hags': False,
             'perf_input': False,
+            'perf_runtime_priority': False,
             'perf_network': False,
+            'perf_nic': False,
             'perf_tcp_latency': False,
             'perf_kernel_sched': False,
             'perf_mpo_fix': False,
             'perf_storage': False,
             'perf_visuals': False,
+            'perf_stability': False,
             'disable_wu': False,
             'disable_core_isolation': False,
             'disable_spooler': False,
@@ -1884,6 +2488,7 @@ class ApexOptimizerApp:
         self._restore_chrome_after_minimize = False
         self._app_icon_img = None
         self._header_logo_img = None
+        self._dialog_logo_img = None
         self._logo_source_path = None
         self._window_ctrl_icons = {}
         self._btn_close_hover_job = None
@@ -1924,6 +2529,34 @@ class ApexOptimizerApp:
         self._scan_loading_job = None
         self._scan_loading_pct = 0
         self._scan_loading_phase = 0
+        self._driver_scan_running = False
+        self._driver_scan_started_once = False
+        self._driver_inventory = []
+        self._driver_profile = {}
+        self._driver_scan_btn = None
+        self._driver_status_label = None
+        self._driver_ai_source_label = None
+        self._driver_results_canvas = None
+        self._driver_results_inner = None
+        self._driver_last_render_profile = {}
+        self._driver_reflow_job = None
+        self._driver_layout_cols = 1
+        self._driver_install_running = False
+        self._driver_install_buttons = []
+        self._driver_install_prog_canvas = None
+        self._driver_install_prog_pct = None
+        self._driver_install_prog_label = None
+        self._driver_install_prog_value = 0
+        self._driver_install_prog_color = '#b80f22'
+        self._driver_download_prog_canvas = None
+        self._driver_download_prog_pct = None
+        self._driver_download_prog_value = 0
+        self._driver_download_speed_label = None
+        self._driver_install_phase_canvas = None
+        self._driver_install_phase_pct = None
+        self._driver_install_phase_value = 0
+        self._driver_card_progress_widgets = {}
+        self._driver_install_target_key = ''
         self._hw_value_labels = {}
         self._live_hw_job = None
         self._ram_relief_btn = None
@@ -2072,21 +2705,21 @@ class ApexOptimizerApp:
 
             def _to_button_icon(img):
                 # Remove só o preto do fundo para preservar o brilho vermelho original.
-                pix = list(img.getdata())
-                cleaned = []
-                for r, g, b, a in pix:
-                    if a <= 0:
-                        cleaned.append((r, g, b, 0))
-                    else:
+                px = img.load()
+                iw0, ih0 = img.size
+                for y in range(ih0):
+                    for x in range(iw0):
+                        r, g, b, a = px[x, y]
+                        if a <= 0:
+                            px[x, y] = (r, g, b, 0)
+                            continue
+
                         lum = max(r, g, b)
                         if r < 12 and g < 12 and b < 12:
-                            cleaned.append((r, g, b, 0))
+                            px[x, y] = (r, g, b, 0)
                         elif lum < 28:
                             fade = lum / 28.0
-                            cleaned.append((r, g, b, int(a * fade)))
-                        else:
-                            cleaned.append((r, g, b, a))
-                img.putdata(cleaned)
+                            px[x, y] = (r, g, b, int(a * fade))
 
                 bbox = img.getbbox()
                 if bbox:
@@ -2130,18 +2763,22 @@ class ApexOptimizerApp:
                     pil_img = Image.open(logo_path).convert('RGBA')
 
                     icon_32 = pil_img.resize((32, 32), Image.Resampling.LANCZOS)
-                    header_96 = pil_img.resize((96, 96), Image.Resampling.LANCZOS)
+                    header_132 = pil_img.resize((132, 132), Image.Resampling.LANCZOS)
+                    dialog_42 = pil_img.resize((42, 42), Image.Resampling.LANCZOS)
 
                     self._app_icon_img = ImageTk.PhotoImage(icon_32)
-                    self._header_logo_img = ImageTk.PhotoImage(header_96)
+                    self._header_logo_img = ImageTk.PhotoImage(header_132)
+                    self._dialog_logo_img = ImageTk.PhotoImage(dialog_42)
                     self.root.iconphoto(True, self._app_icon_img)
                 else:
                     logo_img = tk.PhotoImage(file=logo_path)
                     self._app_icon_img = logo_img
                     self.root.iconphoto(True, self._app_icon_img)
 
-                    hdr_div = max(1, int(round(max(logo_img.width() / 96.0, logo_img.height() / 96.0))))
+                    hdr_div = max(1, int(round(max(logo_img.width() / 132.0, logo_img.height() / 132.0))))
                     self._header_logo_img = logo_img.subsample(hdr_div, hdr_div)
+                    dlg_div = max(1, int(round(max(logo_img.width() / 42.0, logo_img.height() / 42.0))))
+                    self._dialog_logo_img = logo_img.subsample(dlg_div, dlg_div)
 
                 self._logo_source_path = logo_path
                 return
@@ -2155,6 +2792,157 @@ AAAAQwAABgDAIBAIBgNAgEAgIBAIBgMAgEAgIBAIBgMAgEAgIBAIBgMAgAAAAAAAAA==
         except:
             pass
 
+    def _show_app_dialog(self, title, message, kind='info', ask=False):
+        dialog = tk.Toplevel(self.root)
+        dialog.withdraw()
+        dialog.transient(self.root)
+        if ask:
+            # Perguntas ficam sem chrome nativa: sem botões de fechar/minimizar.
+            dialog.overrideredirect(True)
+        dialog.resizable(False, False)
+        dialog.configure(bg=BG2)
+
+        try:
+            if self._app_icon_img is not None:
+                dialog.iconphoto(True, self._app_icon_img)
+        except:
+            pass
+
+        palette = {
+            'info': {'chip': '#1f6feb', 'chip_text': '#dbe9ff', 'title': WHITE},
+            'warning': {'chip': '#c28f00', 'chip_text': '#fff0bf', 'title': YELLOW},
+            'error': {'chip': '#b4232f', 'chip_text': '#ffd7dc', 'title': '#ff8f9d'},
+            'question': {'chip': RED, 'chip_text': '#ffd7dc', 'title': WHITE},
+        }
+        style = palette.get('question' if ask else kind, palette['info'])
+
+        shell = tk.Frame(dialog, bg='#0c0f16', bd=1, highlightthickness=1,
+                         highlightbackground='#283247', highlightcolor=RED)
+        shell.pack(fill='both', expand=True)
+
+        tk.Frame(shell, bg=RED, height=2).pack(fill='x')
+
+        header = tk.Frame(shell, bg='#0f1522')
+        header.pack(fill='x', padx=12, pady=(10, 8))
+
+        if ask:
+            # Permite arrastar o modal de pergunta mesmo sem barra nativa.
+            drag = {'x': 0, 'y': 0}
+
+            def _drag_start(evt):
+                drag['x'] = evt.x_root - dialog.winfo_x()
+                drag['y'] = evt.y_root - dialog.winfo_y()
+
+            def _drag_move(evt):
+                nx = evt.x_root - drag['x']
+                ny = evt.y_root - drag['y']
+                dialog.geometry(f'+{nx}+{ny}')
+
+            header.bind('<ButtonPress-1>', _drag_start)
+            header.bind('<B1-Motion>', _drag_move)
+
+        left = tk.Frame(header, bg='#0f1522')
+        left.pack(side='left', fill='x', expand=True)
+
+        chip = tk.Label(left, text='PERGUNTA' if ask else kind.upper(),
+                        font=('Consolas', 9, 'bold'), fg=style['chip_text'], bg=style['chip'],
+                        padx=8, pady=2)
+        chip.pack(anchor='w')
+
+        tk.Label(left, text=title, font=('Segoe UI Semibold', 13), fg=style['title'], bg='#0f1522').pack(anchor='w', pady=(7, 0))
+
+        if self._dialog_logo_img is not None:
+            tk.Label(header, image=self._dialog_logo_img, bg='#0f1522').pack(side='right', anchor='ne')
+
+        body = tk.Frame(shell, bg='#101624')
+        body.pack(fill='both', expand=True, padx=12, pady=(0, 8))
+
+        tk.Label(
+            body,
+            text=message,
+            font=('Segoe UI', 11),
+            fg=WHITE,
+            bg='#101624',
+            justify='left',
+            anchor='nw',
+            wraplength=600,
+            padx=10,
+            pady=10
+        ).pack(fill='both', expand=True)
+
+        actions = tk.Frame(shell, bg='#0f1522')
+        actions.pack(fill='x', padx=12, pady=(0, 10))
+
+        result = {'value': False}
+
+        def _close_with(value):
+            result['value'] = bool(value)
+            try:
+                dialog.grab_release()
+            except:
+                pass
+            dialog.destroy()
+
+        if ask:
+            btn_no = tk.Button(
+                actions, text='Cancelar', command=lambda: _close_with(False),
+                font=('Segoe UI Semibold', 10), fg=WHITE, bg='#252d3c',
+                activebackground='#2f394c', activeforeground=WHITE,
+                relief='flat', bd=0, padx=18, pady=7, cursor='hand2'
+            )
+            btn_no.pack(side='right', padx=(8, 0))
+
+            btn_yes = tk.Button(
+                actions, text='Aceitar', command=lambda: _close_with(True),
+                font=('Segoe UI Semibold', 10), fg=WHITE, bg=RED,
+                activebackground=RED2, activeforeground=WHITE,
+                relief='flat', bd=0, padx=18, pady=7, cursor='hand2'
+            )
+            btn_yes.pack(side='right')
+            dialog.bind('<Return>', lambda _e: _close_with(True))
+        else:
+            btn_ok = tk.Button(
+                actions, text='OK', command=lambda: _close_with(True),
+                font=('Segoe UI Semibold', 10), fg=WHITE, bg=RED,
+                activebackground=RED2, activeforeground=WHITE,
+                relief='flat', bd=0, padx=24, pady=7, cursor='hand2'
+            )
+            btn_ok.pack(side='right')
+            dialog.bind('<Return>', lambda _e: _close_with(True))
+
+        dialog.bind('<Escape>', lambda _e: _close_with(False if ask else True))
+        dialog.protocol('WM_DELETE_WINDOW', lambda: _close_with(False if ask else True))
+
+        dialog.update_idletasks()
+        w = max(560, dialog.winfo_reqwidth())
+        h = max(290, dialog.winfo_reqheight())
+        rx = self.root.winfo_rootx()
+        ry = self.root.winfo_rooty()
+        rw = self.root.winfo_width()
+        rh = self.root.winfo_height()
+        x = rx + max(0, (rw - w) // 2)
+        y = ry + max(0, (rh - h) // 2)
+        dialog.geometry(f'{w}x{h}+{x}+{y}')
+
+        dialog.deiconify()
+        dialog.lift()
+        dialog.grab_set()
+        dialog.focus_force()
+        dialog.wait_window()
+        return bool(result['value'])
+
+    def _dlg_info(self, title, message):
+        self._show_app_dialog(title, message, kind='info', ask=False)
+
+    def _dlg_warn(self, title, message):
+        self._show_app_dialog(title, message, kind='warning', ask=False)
+
+    def _dlg_error(self, title, message):
+        self._show_app_dialog(title, message, kind='error', ask=False)
+
+    def _dlg_ask_yes_no(self, title, message):
+        return self._show_app_dialog(title, message, kind='question', ask=True)
+
     def _build_ui(self):
         # Barra superior da janela (arrastar/min/max/fechar)
         self._build_window_chrome()
@@ -2167,6 +2955,7 @@ AAAAQwAABgDAIBAIBgNAgEAgIBAIBgMAgEAgIBAIBgMAgEAgIBAIBgMAgAAAAAAAAA==
         self.pages = {}
         self._build_page_dashboard()
         self._build_page_analyze()
+        self._build_page_drivers()
         self._build_page_optimize()
         self._build_page_log()
         self._build_page_settings()
@@ -2180,7 +2969,7 @@ AAAAQwAABgDAIBAIBgNAgEAgIBAIBgMAgEAgIBAIBgMAgEAgIBAIBgMAgAAAAAAAAA==
         chrome_line = RED
         self._load_window_control_icons()
 
-        chrome = tk.Frame(self.root, bg=chrome_bg, height=102)
+        chrome = tk.Frame(self.root, bg=chrome_bg, height=132)
         chrome.pack(fill='x', side='top')
         chrome.pack_propagate(False)
         self._window_chrome = chrome
@@ -2191,35 +2980,13 @@ AAAAQwAABgDAIBAIBgNAgEAgIBAIBgMAgEAgIBAIBgMAgEAgIBAIBgMAgAAAAAAAAA==
 
         # Marca integrada na mesma barra superior (sem header separado).
         brand = tk.Frame(left, bg=chrome_bg, cursor='fleur')
-        brand.pack(side='left', padx=20, pady=(2, 0), anchor='n')
+        brand.pack(side='left', padx=20, pady=(0, 0), anchor='center')
 
         brand_widgets = [brand]
         if self._header_logo_img is not None:
             logo_lbl = tk.Label(brand, image=self._header_logo_img, bg=chrome_bg, bd=0, cursor='fleur')
-            logo_lbl.pack(side='left', padx=(0, 12))
+            logo_lbl.pack(side='left')
             brand_widgets.append(logo_lbl)
-
-        name_a = tk.Label(
-            brand,
-            text="APPEX",
-            font=("Segoe UI Semibold", 24),
-            fg=RED,
-            bg=chrome_bg,
-            cursor='fleur'
-        )
-        name_a.pack(side='left', pady=(6, 0))
-        brand_widgets.append(name_a)
-
-        name_b = tk.Label(
-            brand,
-            text=" OPTIMIZER",
-            font=("Segoe UI Semibold", 24),
-            fg=WHITE,
-            bg=chrome_bg,
-            cursor='fleur'
-        )
-        name_b.pack(side='left', pady=(6, 0))
-        brand_widgets.append(name_b)
 
         controls = tk.Frame(chrome, bg=chrome_bg)
         controls.pack(side='right', anchor='ne', padx=0, pady=0)
@@ -2824,6 +3591,7 @@ AAAAQwAABgDAIBAIBgNAgEAgIBAIBgMAgEAgIBAIBgMAgEAgIBAIBgMAgAAAAAAAAA==
         tabs = [
             ('dashboard', 'INÍCIO'),
             ('analyze',   'HARDWARE'),
+            ('drivers',   'DRIVERS'),
             ('optimize',  'APLICAR'),
             ('log',       'LOG'),
             ('settings',  'OPÇÕES'),
@@ -2863,6 +3631,10 @@ AAAAQwAABgDAIBAIBgNAgEAgIBAIBgMAgEAgIBAIBgMAgEAgIBAIBgMAgAAAAAAAAA==
         if key == 'optimize':
             self._refresh_opt_modules_status_async()
             self._start_optimize_hero_animation()
+
+        if key == 'drivers' and not self._driver_scan_started_once:
+            self._driver_scan_started_once = True
+            self._start_driver_scan()
 
     def _cancel_page_reveal_jobs(self):
         for job in self._page_reveal_jobs:
@@ -3094,8 +3866,20 @@ $disable_defender = ($defDis -eq 1)
 $defNotif = [int](Get-RegValue "HKLM:\SOFTWARE\Policies\Microsoft\Windows Defender\UX Configuration" "Notification_Suppress" 0)
 $disable_defender_notifs = ($defNotif -eq 1)
 
+$remove_bloatware = $false
+$disable_services = $false
+$perf_runtime_priority = $false
+$perf_nic = $false
+$perf_stability = $false
+
 $state_perf_power = Get-StateValue "perf_power"
 if ($state_perf_power -ne -1) { $perf_power = ($state_perf_power -eq 1) }
+
+$state_remove_bloatware = Get-StateValue "remove_bloatware"
+if ($state_remove_bloatware -ne -1) { $remove_bloatware = ($state_remove_bloatware -eq 1) }
+
+$state_disable_services = Get-StateValue "disable_services"
+if ($state_disable_services -ne -1) { $disable_services = ($state_disable_services -eq 1) }
 
 $state_perf_graphics = Get-StateValue "perf_graphics"
 if ($state_perf_graphics -ne -1) { $perf_graphics = ($state_perf_graphics -eq 1) }
@@ -3106,8 +3890,14 @@ if ($state_force_hags -ne -1) { $force_hags = ($state_force_hags -eq 1) }
 $state_perf_input = Get-StateValue "perf_input"
 if ($state_perf_input -ne -1) { $perf_input = ($state_perf_input -eq 1) }
 
+$state_perf_runtime_priority = Get-StateValue "perf_runtime_priority"
+if ($state_perf_runtime_priority -ne -1) { $perf_runtime_priority = ($state_perf_runtime_priority -eq 1) }
+
 $state_perf_network = Get-StateValue "perf_network"
 if ($state_perf_network -ne -1) { $perf_network = ($state_perf_network -eq 1) }
+
+$state_perf_nic = Get-StateValue "perf_nic"
+if ($state_perf_nic -ne -1) { $perf_nic = ($state_perf_nic -eq 1) }
 
 $state_perf_tcp_latency = Get-StateValue "perf_tcp_latency"
 if ($state_perf_tcp_latency -ne -1) { $perf_tcp_latency = ($state_perf_tcp_latency -eq 1) }
@@ -3123,6 +3913,9 @@ if ($state_perf_storage -ne -1) { $perf_storage = ($state_perf_storage -eq 1) }
 
 $state_perf_visuals = Get-StateValue "perf_visuals"
 if ($state_perf_visuals -ne -1) { $perf_visuals = ($state_perf_visuals -eq 1) }
+
+$state_perf_stability = Get-StateValue "perf_stability"
+if ($state_perf_stability -ne -1) { $perf_stability = ($state_perf_stability -eq 1) }
 
 $state_disable_wu = Get-StateValue "disable_wu"
 if ($state_disable_wu -ne -1) { $disable_wu = ($state_disable_wu -eq 1) }
@@ -3141,15 +3934,20 @@ if ($state_disable_defender_notifs -ne -1) { $disable_defender_notifs = ($state_
 
 [PSCustomObject]@{
     perf_power = $perf_power
+    remove_bloatware = $remove_bloatware
+    disable_services = $disable_services
     perf_graphics = $perf_graphics
     force_hags = $force_hags
     perf_input = $perf_input
+    perf_runtime_priority = $perf_runtime_priority
     perf_network = $perf_network
+    perf_nic = $perf_nic
     perf_tcp_latency = $perf_tcp_latency
     perf_kernel_sched = $perf_kernel_sched
     perf_mpo_fix = $perf_mpo_fix
     perf_storage = $perf_storage
     perf_visuals = $perf_visuals
+    perf_stability = $perf_stability
     disable_wu = $disable_wu
     disable_core_isolation = $disable_core_isolation
     disable_spooler = $disable_spooler
@@ -3207,6 +4005,37 @@ if ($state_disable_defender_notifs -ne -1) { $disable_defender_notifs = ($state_
 
     def _on_opt_checkbox_toggle(self, key):
         self._refresh_opt_checkbox_visual(key)
+
+    def _select_all_opt_modules(self):
+        changed = 0
+        already = 0
+        locked = 0
+
+        for key, var in (self._opt_vars or {}).items():
+            cb = (self._opt_checkbuttons or {}).get(key)
+            if cb is None:
+                continue
+
+            if str(cb.cget('state')) == 'disabled':
+                locked += 1
+                continue
+
+            if bool(var.get()):
+                already += 1
+            else:
+                var.set(True)
+                changed += 1
+
+            self._refresh_opt_checkbox_visual(key)
+
+        self._set_status(
+            f"Seleção em lote: {changed} marcadas, {already} já marcadas, {locked} já ativas.",
+            GREEN if changed > 0 else YELLOW
+        )
+        self._log(
+            f"[INFO] Marcar todas: {changed} novas, {already} já marcadas, {locked} persistentes ativas.",
+            "info"
+        )
 
     def _refresh_opt_checkbox_visual(self, key):
         cb = (self._opt_checkbuttons or {}).get(key)
@@ -3411,13 +4240,17 @@ if ($state_disable_defender_notifs -ne -1) { $disable_defender_notifs = ($state_
 
         def _on_wheel(evt):
             try:
-                delta = int(-evt.delta / 120)
-                if delta:
-                    canvas.yview_scroll(delta, 'units')
+                steps = self._mousewheel_steps(evt)
+                if steps:
+                    canvas.yview_scroll(steps, 'units')
+                    return 'break'
             except:
                 pass
 
         def _bind_wheel_recursive(widget):
+            # Permite que subárvores com scroll próprio não sejam sobrescritas pelo scroll da página.
+            if getattr(widget, '_apex_skip_page_wheel', False):
+                return
             try:
                 widget.bind('<MouseWheel>', _on_wheel)
             except:
@@ -4031,6 +4864,2271 @@ if ($state_disable_defender_notifs -ne -1) { $disable_defender_notifs = ($state_
             value_lbl.pack(anchor='w', pady=(2, 0))
             self._hw_value_labels[key] = value_lbl
 
+    # ── Drivers Page ─────────────────────────────────────────────────────────
+    def _build_page_drivers(self):
+        page, page_inner = self._create_scrollable_page('drivers')
+
+        card_bg = "#0f1118"
+        accent_cyan = "#ff6a1f"
+        accent_red = "#ff2d3f"
+
+        tk.Label(page_inner, text="DRIVERS E PERFORMANCE",
+                 font=FONT_HEAD, fg=RED, bg=BG2,
+                 padx=20, pady=12).pack(anchor='w')
+        tk.Frame(page_inner, bg=GRAY, height=1).pack(fill='x', padx=20)
+
+        hint = tk.Frame(page_inner, bg=card_bg)
+        hint.pack(fill='x', padx=20, pady=(10, 0))
+        tk.Frame(hint, bg=accent_red, height=2).pack(fill='x')
+        tk.Frame(hint, bg=accent_cyan, height=1).pack(fill='x')
+        tk.Label(
+            hint,
+            text="Verifica drivers ausentes/defasados e recomenda as melhores linhas para jogos (GPU, chipset, rede, áudio e armazenamento).",
+            font=("Consolas", 13),
+            fg=WHITE2,
+            bg=card_bg,
+            padx=12,
+            pady=10,
+            anchor='w',
+            justify='left',
+            wraplength=1020
+        ).pack(fill='x')
+
+        actions = tk.Frame(page_inner, bg=BG2)
+        actions.pack(fill='x', padx=20, pady=(12, 8))
+
+        self._driver_scan_btn = tk.Button(
+            actions,
+            text="🔎  ANALISAR DRIVERS",
+            font=("Consolas", 14, "bold"),
+            bg="#8f1021",
+            fg=WHITE,
+            activebackground="#b5152c",
+            activeforeground=WHITE,
+            relief='flat',
+            bd=1,
+            highlightthickness=1,
+            highlightbackground="#c93a4d",
+            padx=22,
+            pady=12,
+            cursor='hand2',
+            command=self._start_driver_scan
+        )
+        self._driver_scan_btn.pack(side='left')
+        self._add_button_hover(self._driver_scan_btn, "#8f1021", "#b5152c")
+
+        self._driver_status_label = tk.Label(
+            actions,
+            text="Aguardando varredura de drivers...",
+            font=("Consolas", 12, "bold"),
+            fg=WHITE2,
+            bg=BG2,
+            padx=14,
+            anchor='w'
+        )
+        self._driver_status_label.pack(side='left', fill='x', expand=True)
+
+        self._driver_ai_source_label = tk.Label(
+            page_inner,
+            text="Fonte IA: IA Embutida (offline)",
+            font=("Consolas", 11, "bold"),
+            fg="#96a5bd",
+            bg=BG2,
+            padx=20,
+            pady=4,
+            anchor='w'
+        )
+        self._driver_ai_source_label.pack(fill='x')
+
+        # Progresso de download/instalação é exibido diretamente dentro do card ativo.
+
+        card = tk.Frame(page_inner, bg=card_bg)
+        card.pack(fill='x', padx=20, pady=(4, 14))
+        tk.Frame(card, bg=accent_red, height=2).pack(fill='x')
+        tk.Frame(card, bg=accent_cyan, height=1).pack(fill='x')
+
+        results_host = tk.Frame(card, bg=card_bg)
+        results_host.pack(fill='both', expand=True, padx=6, pady=6)
+        self._driver_results_canvas = None
+        self._driver_results_inner = tk.Frame(results_host, bg=card_bg)
+        self._driver_results_inner.pack(fill='x', expand=True)
+
+        def _on_driver_inner_resize(_evt=None):
+            try:
+                width_now = int(self._driver_results_inner.winfo_width() or 0)
+            except:
+                width_now = 0
+
+            new_cols = 2 if width_now >= 1180 else 1
+            if new_cols != self._driver_layout_cols:
+                self._driver_layout_cols = new_cols
+                self._schedule_driver_cards_reflow()
+
+        self._driver_results_inner.bind('<Configure>', _on_driver_inner_resize)
+
+        tk.Label(
+            self._driver_results_inner,
+            text='[DRIVERS] Nenhuma análise executada ainda.\nClique em ANALISAR DRIVERS para iniciar o diagnóstico completo.',
+            font=("Consolas", 12),
+            fg=WHITE2,
+            bg=card_bg,
+            justify='left',
+            anchor='w',
+            padx=10,
+            pady=8
+        ).pack(fill='x', padx=6, pady=6)
+
+    def _start_driver_scan(self):
+        if self._driver_scan_running:
+            self._set_status('Análise de drivers já está em andamento...', YELLOW)
+            return
+
+        self._driver_scan_running = True
+        if self._driver_scan_btn:
+            self._driver_scan_btn.configure(state='disabled', text='⏳  ESCANEANDO DRIVERS...')
+        if self._driver_status_label:
+            self._driver_status_label.configure(text='Inventariando drivers do Windows...')
+
+        self._set_status('Analisando drivers e performance...', YELLOW)
+        threading.Thread(target=self._do_driver_scan, daemon=True).start()
+
+    def _do_driver_scan(self):
+        try:
+            inventory = self._collect_driver_inventory()
+            runtime_inventory = self._collect_runtime_inventory()
+            hw_snapshot = dict(self._hw or {})
+            profile = self._ai_analyzer.analyze_drivers(hw_snapshot, inventory)
+            profile = self._merge_runtime_recommendations(profile, runtime_inventory)
+            self.root.after(0, lambda inv=inventory, prof=profile: self._after_driver_scan(inv, prof, None))
+        except Exception as e:
+            self.root.after(0, lambda err=e: self._after_driver_scan([], {}, err))
+
+    def _after_driver_scan(self, inventory, profile, error=None):
+        self._driver_scan_running = False
+        if self._driver_scan_btn:
+            self._driver_scan_btn.configure(state='normal', text='🔎  ANALISAR DRIVERS')
+
+        if error is not None:
+            if self._driver_status_label:
+                self._driver_status_label.configure(text='Falha ao analisar drivers.')
+            self._set_status('Falha na análise de drivers', RED2)
+            self._log(f"[ERRO] Falha na análise de drivers: {error}", 'error')
+            return
+
+        self._driver_inventory = list(inventory or [])
+        self._driver_profile = dict(profile or {})
+
+        src = str(self._driver_profile.get('analysis_source', 'local-rules')).lower().strip()
+        src_text = 'Fonte IA: IA Embutida (offline)'
+        src_color = GREEN
+        if src == 'local-ai':
+            src_text = 'Fonte IA: IA Local (modelo local sem chave)'
+            src_color = GREEN
+        elif src == 'cloud-ai':
+            src_text = 'Fonte IA: Cloud AI'
+            src_color = GREEN
+
+        if self._driver_ai_source_label:
+            self._driver_ai_source_label.configure(text=src_text, fg=src_color)
+
+        recs = self._driver_profile.get('recommendations', [])
+        high = 0
+        for r in recs:
+            p = str((r or {}).get('priority', '')).upper()
+            if p.startswith('CRÍTICO') or p.startswith('CRITICO') or p.startswith('ALTO'):
+                high += 1
+
+        if self._driver_status_label:
+            self._driver_status_label.configure(
+                text=f"{len(self._driver_inventory)} drivers inventariados | {high} alertas altos/críticos"
+            )
+
+        self._render_driver_profile(self._driver_profile)
+        self._prefetch_driver_updaters_for_profile(self._driver_profile)
+        self._set_status('Análise de drivers concluída', GREEN)
+        self._log(f"[✓] Análise de drivers concluída ({len(self._driver_inventory)} itens)", 'ok')
+
+    def _collect_driver_inventory(self):
+        script = (
+            "Get-CimInstance Win32_PnPSignedDriver -ErrorAction SilentlyContinue | "
+            "Select-Object DeviceName,DriverVersion,DriverDate,Manufacturer,DeviceClass,InfName,IsSigned,DeviceID | "
+            "ConvertTo-Json -Compress"
+        )
+        out, err, code = self._run_ps_query(script, timeout=42)
+        if code != 0 and not out:
+            raise RuntimeError(err or 'PowerShell retornou erro ao consultar drivers.')
+
+        raw = []
+        try:
+            data = json.loads(out) if out else []
+            if isinstance(data, list):
+                raw = data
+            elif isinstance(data, dict):
+                raw = [data]
+        except:
+            raw = []
+
+        def _norm_date(value):
+            s = str(value or '').strip()
+            if not s:
+                return ''
+
+            m = re.search(r'(\d{4})(\d{2})(\d{2})', s)
+            if m:
+                return f"{m.group(1)}-{m.group(2)}-{m.group(3)}"
+
+            # Alguns sistemas retornam yyyy-mm-dd hh:mm:ss.
+            if len(s) >= 10 and s[4] == '-' and s[7] == '-':
+                return s[:10]
+
+            if len(s) >= 10 and s[2] == '/' and s[5] == '/':
+                return s[:10]
+
+            return s[:16]
+
+        entity_script = (
+            "Get-CimInstance Win32_PnPEntity -ErrorAction SilentlyContinue | "
+            "Select-Object Name,PNPDeviceID,HardwareID | ConvertTo-Json -Compress"
+        )
+        entity_out, _, _ = self._run_ps_query(entity_script, timeout=42)
+
+        entities = []
+        try:
+            ent_data = json.loads(entity_out) if entity_out else []
+            if isinstance(ent_data, list):
+                entities = ent_data
+            elif isinstance(ent_data, dict):
+                entities = [ent_data]
+        except:
+            entities = []
+
+        def _norm_name(value):
+            return re.sub(r'[^a-z0-9]+', '', str(value or '').lower())
+
+        pnp_map = {}
+        name_map = {}
+        for ent in entities:
+            if not isinstance(ent, dict):
+                continue
+            pnp_id = str(ent.get('PNPDeviceID', '') or '').strip()
+            name = str(ent.get('Name', '') or '').strip()
+            hw = ent.get('HardwareID', [])
+            if isinstance(hw, str):
+                hw_list = [hw]
+            elif isinstance(hw, list):
+                hw_list = [str(x).strip() for x in hw if str(x or '').strip()]
+            else:
+                hw_list = []
+
+            obj = {
+                'pnp_device_id': pnp_id,
+                'hardware_ids': hw_list[:12],
+            }
+
+            if pnp_id:
+                pnp_map[pnp_id.upper()] = obj
+            if name:
+                name_map[_norm_name(name)] = obj
+
+        inventory = []
+        for item in raw:
+            if not isinstance(item, dict):
+                continue
+            name = str(item.get('DeviceName', '') or '').strip()
+            if not name:
+                continue
+
+            pnp_id = str(item.get('DeviceID', '') or '').strip()
+            match = None
+            if pnp_id:
+                match = pnp_map.get(pnp_id.upper())
+            if not match:
+                match = name_map.get(_norm_name(name))
+
+            hw_ids = []
+            if isinstance(match, dict):
+                hw_ids = list(match.get('hardware_ids', []) or [])
+
+            entry = {
+                'device_name': name,
+                'driver_version': str(item.get('DriverVersion', '') or '').strip(),
+                'driver_date': _norm_date(item.get('DriverDate', '')),
+                'manufacturer': str(item.get('Manufacturer', '') or '').strip(),
+                'device_class': str(item.get('DeviceClass', '') or '').strip(),
+                'inf_name': str(item.get('InfName', '') or '').strip(),
+                'is_signed': str(item.get('IsSigned', '') or '').strip(),
+                'pnp_device_id': pnp_id,
+                'hardware_ids': hw_ids,
+            }
+            inventory.append(entry)
+
+        return inventory
+
+    def _collect_runtime_inventory(self):
+        script = (
+            "$rows = @(); "
+            "$paths = @("
+            "'HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\*',"
+            "'HKLM:\\SOFTWARE\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\*',"
+            "'HKCU:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\*'"
+            "); "
+            "foreach ($p in $paths) { "
+            "  if (Test-Path $p) { "
+            "    $rows += Get-ItemProperty $p -ErrorAction SilentlyContinue | "
+            "      Select-Object DisplayName,DisplayVersion,Publisher "
+            "  } "
+            "}; "
+            "$rows | ConvertTo-Json -Compress"
+        )
+
+        out, _, code = self._run_ps_query(script, timeout=40)
+        if code != 0 and not out:
+            return []
+
+        raw = []
+        try:
+            data = json.loads(out) if out else []
+            if isinstance(data, list):
+                raw = data
+            elif isinstance(data, dict):
+                raw = [data]
+        except:
+            raw = []
+
+        packages = []
+        for item in raw:
+            if not isinstance(item, dict):
+                continue
+            name = str(item.get('DisplayName', '') or '').strip()
+            if not name:
+                continue
+
+            packages.append({
+                'name': name,
+                'version': str(item.get('DisplayVersion', '') or '').strip(),
+                'publisher': str(item.get('Publisher', '') or '').strip(),
+            })
+
+        return packages
+
+    def _version_tuple(self, value):
+        nums = re.findall(r'\d+', str(value or ''))
+        if not nums:
+            return (0,)
+        return tuple(int(x) for x in nums[:6])
+
+    def _is_directx_runtime_present(self):
+        windir = os.environ.get('WINDIR', r'C:\Windows')
+        candidates = [
+            os.path.join(windir, 'System32', 'd3dx9_43.dll'),
+            os.path.join(windir, 'System32', 'd3dx10_43.dll'),
+            os.path.join(windir, 'System32', 'd3dx11_43.dll'),
+            os.path.join(windir, 'System32', 'XAudio2_7.dll'),
+            os.path.join(windir, 'SysWOW64', 'd3dx9_43.dll'),
+            os.path.join(windir, 'SysWOW64', 'd3dx10_43.dll'),
+            os.path.join(windir, 'SysWOW64', 'd3dx11_43.dll'),
+            os.path.join(windir, 'SysWOW64', 'XAudio2_7.dll'),
+        ]
+
+        found = 0
+        for fp in candidates:
+            try:
+                if os.path.isfile(fp):
+                    found += 1
+            except:
+                pass
+
+        # Exige alguns binários clássicos do runtime legado para considerar instalado.
+        return found >= 3
+
+    def _manual_download_info(self, rec: dict):
+        r = rec or {}
+        category = str(r.get('category', '') or '').strip().upper()
+        manufacturer = str(r.get('manufacturer', '') or '').strip().lower()
+        device = str(r.get('device_name', '') or '').strip().lower()
+
+        if 'directx' in category or 'directx' in device:
+            return {
+                'label': 'DirectX End-User Runtime',
+                'url': 'https://www.microsoft.com/pt-br/download/details.aspx?id=35',
+                'note': 'Esse pacote instala bibliotecas antigas usadas por jogos mais antigos.',
+            }
+
+        if 'visual c++' in category or 'visual c++' in device:
+            return {
+                'label': 'Microsoft Visual C++ Redistributable',
+                'url': 'https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist?view=msvc-170',
+                'note': 'Baixe a versão mais recente dos redistribuíveis do Visual C++ para jogos e programas.',
+            }
+
+        if 'nvidia' in manufacturer or 'geforce' in device or 'quadro' in device:
+            return {
+                'label': 'Driver NVIDIA oficial',
+                'url': 'https://www.nvidia.com/Download/index.aspx',
+                'note': 'Escolha sua placa de vídeo e baixe o driver mais recente do fabricante.',
+            }
+
+        if 'amd' in manufacturer or 'radeon' in device or 'ryzen' in device:
+            return {
+                'label': 'Driver AMD oficial',
+                'url': 'https://www.amd.com/en/support/download/drivers.html',
+                'note': 'Escolha sua placa ou chipset AMD e baixe o pacote recomendado.',
+            }
+
+        if 'intel' in manufacturer:
+            return {
+                'label': 'Intel Driver & Support Assistant',
+                'url': 'https://www.intel.com/content/www/us/en/support/detect.html',
+                'note': 'Ferramenta oficial da Intel para encontrar e baixar drivers compatíveis.',
+            }
+
+        if category in ('ARMAZENAMENTO', 'CHIPSET', 'REDE', 'AUDIO'):
+            return {
+                'label': 'Página de suporte do fabricante do notebook/placa-mãe',
+                'url': 'https://www.intel.com/content/www/us/en/support/detect.html',
+                'note': 'Se o app não achou um pacote direto, o driver correto normalmente fica no suporte oficial do fabricante do PC.',
+            }
+
+        return {
+            'label': 'Página oficial de suporte',
+            'url': 'https://www.intel.com/content/www/us/en/support/detect.html',
+            'note': 'Use a página oficial do fabricante para baixar o driver manualmente.',
+        }
+
+    def _internal_driver_updater_info(self, rec: dict):
+        r = rec or {}
+        category = str(r.get('category', '') or '').strip().upper()
+        manufacturer = str(r.get('manufacturer', '') or '').strip().lower()
+        device = str(r.get('device_name', '') or '').strip().lower()
+
+        tool_id = 'GlennDelahoy.SnappyDriverInstallerOrigin'
+        tool_label = 'Snappy Driver Installer Origin'
+        tool_url = 'https://www.glenn.delahoy.com/downloads/sdio/SDIO_1.17.8.829.zip'
+        tool_note = 'Atualizador universal que encontra e instala drivers a partir de pacotes locais e online.'
+
+        if 'nvidia' in manufacturer or 'geforce' in device or 'quadro' in device:
+            tool_id = 'Hawaii_Beach.TinyNvidiaUpdateChecker'
+            tool_label = 'TinyNvidiaUpdateChecker'
+            tool_url = 'https://github.com/ElPumpo/TinyNvidiaUpdateChecker/releases/download/v1.23.0/TinyNvidiaUpdateChecker.exe'
+            tool_note = 'Atualizador leve para placas NVIDIA.'
+        elif 'intel' in manufacturer and category in ('GPU', 'CHIPSET', 'REDE', 'ARMAZENAMENTO', 'AUDIO'):
+            tool_id = 'Intel.IntelDriverAndSupportAssistant'
+            tool_label = 'Intel Driver & Support Assistant'
+            tool_url = 'https://dsadata.intel.com/installer'
+            tool_note = 'Ferramenta oficial da Intel para detectar e instalar drivers compatíveis.'
+
+        return {
+            'id': tool_id,
+            'label': tool_label,
+            'url': tool_url,
+            'note': tool_note,
+        }
+
+    def _download_binary_file(self, url: str, target_path: str, timeout: int = 180):
+        req = urllib.request.Request(str(url), headers={'User-Agent': 'Mozilla/5.0'})
+        with urllib.request.urlopen(req, timeout=max(30, int(timeout))) as resp, open(target_path, 'wb') as out:
+            shutil.copyfileobj(resp, out)
+        return target_path
+
+    def _find_best_executable(self, root_dir: str):
+        exes = []
+        for root, _dirs, files in os.walk(root_dir):
+            for fn in files:
+                if fn.lower().endswith('.exe'):
+                    exes.append(os.path.join(root, fn))
+
+        if not exes:
+            return ''
+
+        def _score(path):
+            name = os.path.basename(path).lower()
+            score = 100
+            if 'sdio' in name or 'snappy' in name:
+                score -= 40
+            if 'driver' in name:
+                score -= 15
+            if 'update' in name:
+                score -= 10
+            if 'setup' in name:
+                score += 10
+            return (score, len(path))
+
+        exes.sort(key=_score)
+        return exes[0]
+
+    def _internal_driver_updater_cached(self, rec: dict):
+        info = self._internal_driver_updater_info(rec)
+        base_dir = os.path.join(
+            os.environ.get('PROGRAMDATA', r'C:\ProgramData'),
+            'AppexOptimizer',
+            'internal_updaters',
+            re.sub(r'[^A-Za-z0-9._-]+', '_', info.get('id', 'updater'))[:80]
+        )
+
+        candidates = []
+        for name in os.listdir(base_dir) if os.path.isdir(base_dir) else []:
+            fp = os.path.join(base_dir, name)
+            if os.path.isfile(fp) and (fp.lower().endswith('.exe') or fp.lower().endswith('.zip')):
+                candidates.append(fp)
+
+        if not candidates:
+            return '', '', info
+
+        candidates.sort(key=lambda p: (0 if p.lower().endswith('.exe') else 1, len(p)))
+        chosen = candidates[0]
+        if chosen.lower().endswith('.exe'):
+            return chosen, base_dir, info
+
+        extract_dir = os.path.join(base_dir, 'extracted')
+        if os.path.isdir(extract_dir):
+            exe_path = self._find_best_executable(extract_dir)
+            if exe_path:
+                return exe_path, os.path.dirname(exe_path), info
+
+        return '', '', info
+
+    def _prepare_internal_driver_updater(self, rec: dict):
+        info = self._internal_driver_updater_info(rec)
+        base_dir = os.path.join(os.environ.get('PROGRAMDATA', r'C:\ProgramData'), 'AppexOptimizer', 'internal_updaters', re.sub(r'[^A-Za-z0-9._-]+', '_', info.get('id', 'updater'))[:80])
+        os.makedirs(base_dir, exist_ok=True)
+
+        download_name = os.path.basename(str(info.get('url', '')).split('?')[0]) or 'updater.bin'
+        download_path = os.path.join(base_dir, download_name)
+        extract_dir = os.path.join(base_dir, 'extracted')
+
+        if os.path.isfile(download_path):
+            pass
+        else:
+            self._download_binary_file(info.get('url', ''), download_path, timeout=240)
+
+        lower_name = download_path.lower()
+        if lower_name.endswith('.zip'):
+            if not os.path.isdir(extract_dir):
+                os.makedirs(extract_dir, exist_ok=True)
+                with zipfile.ZipFile(download_path, 'r') as zf:
+                    zf.extractall(extract_dir)
+
+            exe_path = self._find_best_executable(extract_dir)
+            if exe_path:
+                return exe_path, os.path.dirname(exe_path), info
+            return '', extract_dir, info
+
+        if lower_name.endswith('.exe'):
+            return download_path, base_dir, info
+
+        if os.path.isdir(extract_dir):
+            exe_path = self._find_best_executable(extract_dir)
+            if exe_path:
+                return exe_path, os.path.dirname(exe_path), info
+
+        return '', base_dir, info
+
+    def _launch_internal_driver_updater(self, rec: dict):
+        try:
+            exe_path, cwd, info = self._internal_driver_updater_cached(rec)
+        except Exception as e:
+            return False, str(e), self._internal_driver_updater_info(rec)
+
+        if not exe_path or not os.path.isfile(exe_path):
+            return False, 'Atualizador interno ainda não está em cache.', info
+
+        try:
+            _subprocess_popen([exe_path], cwd=cwd or os.path.dirname(exe_path) or None)
+            return True, '', info
+        except Exception as e:
+            return False, str(e), info
+
+    def _launch_internal_driver_updater_async(self, rec: dict, on_failure=None):
+        if getattr(self, '_internal_driver_updater_busy', False):
+            return False
+
+        self._internal_driver_updater_busy = True
+        info = self._internal_driver_updater_info(rec)
+
+        try:
+            cached_exe, cached_cwd, cached_info = self._internal_driver_updater_cached(rec)
+            if cached_exe and os.path.isfile(cached_exe):
+                def _open_cached():
+                    try:
+                        _subprocess_popen([cached_exe], cwd=cached_cwd or os.path.dirname(cached_exe) or None)
+                        self._internal_driver_updater_busy = False
+                        if self._driver_status_label:
+                            try:
+                                self._driver_status_label.configure(text=f"Atualizador interno aberto: {cached_info.get('label', 'driver updater')}")
+                            except:
+                                pass
+                        self._set_status('Atualizador interno de drivers aberto', GREEN)
+                        self._log(f"[✓] Atualizador interno aberto para {(rec or {}).get('category', 'DRIVER')}: {cached_info.get('label', '')}", 'ok')
+                    except Exception as e:
+                        self._internal_driver_updater_busy = False
+                        if callable(on_failure):
+                            try:
+                                on_failure(str(e), cached_info)
+                                return
+                            except:
+                                pass
+                        self._set_status('Não foi possível abrir o atualizador interno', YELLOW)
+
+                self.root.after(0, _open_cached)
+                return True
+        except Exception:
+            pass
+
+        self._internal_driver_updater_busy = False
+        self._prefetch_internal_driver_updater(rec)
+        return False
+
+    def _refresh_driver_card_height(self, rec: dict):
+        target_key = self._driver_rec_key(rec)
+        widgets = (self._driver_card_progress_widgets or {}).get(target_key) or {}
+        card = widgets.get('card')
+        body = widgets.get('body')
+        wrap = widgets.get('wrap')
+        if not card or not body:
+            return
+
+        try:
+            body.update_idletasks()
+            card.update_idletasks()
+            target_h = int(max(card.winfo_reqheight() or 0, body.winfo_reqheight() or 0, card.winfo_height() or 0))
+            if wrap and wrap.winfo_exists() and wrap.winfo_ismapped():
+                target_h = max(target_h, int((card.winfo_reqheight() or 0) + 160))
+            card.configure(height=max(target_h, 260))
+            card.pack_propagate(False)
+        except:
+            pass
+
+    def _prefetch_internal_driver_updater(self, rec: dict):
+        def _worker(payload: dict):
+            try:
+                exe_path, _cwd, info = self._prepare_internal_driver_updater(payload)
+                if exe_path and os.path.isfile(exe_path):
+                    self.root.after(0, lambda label=info.get('label', 'driver updater'): self._log(f"[cache] Atualizador interno pronto: {label}", 'ok'))
+            except Exception:
+                pass
+
+        threading.Thread(target=_worker, args=(dict(rec or {}),), daemon=True).start()
+
+    def _prefetch_driver_updaters_for_profile(self, profile: dict):
+        recs = list((profile or {}).get('recommendations', []) or [])
+        if not recs:
+            return
+
+        priority_rank = {'CRÍTICO': 0, 'CRITICO': 0, 'ALTO': 1, 'MÉDIO': 2, 'MEDIO': 2, 'INFO': 3}
+
+        def _rank(rec: dict):
+            pri = str((rec or {}).get('priority', '') or '').strip().upper()
+            return priority_rank.get(pri, 4)
+
+        queued = []
+        seen = set()
+        for rec in sorted(recs, key=_rank)[:4]:
+            key = self._driver_rec_key(rec)
+            if key in seen:
+                continue
+            seen.add(key)
+            queued.append(dict(rec or {}))
+
+        for rec in queued:
+            self._prefetch_internal_driver_updater(rec)
+
+    def _open_manual_download(self, url: str):
+        try:
+            webbrowser.open_new_tab(str(url or '').strip())
+        except:
+            pass
+
+    def _merge_runtime_recommendations(self, profile: dict, runtime_packages: list):
+        base = dict(profile or {})
+        recs = list(base.get('recommendations', []) or [])
+        runtimes = list(runtime_packages or [])
+
+        def _find_best(pattern):
+            rx = re.compile(pattern, re.IGNORECASE)
+            matches = []
+            for p in runtimes:
+                name = str((p or {}).get('name', '')).strip()
+                if not name:
+                    continue
+                if rx.search(name):
+                    matches.append(p)
+            if not matches:
+                return None
+            matches.sort(key=lambda x: self._version_tuple(x.get('version', '')), reverse=True)
+            return matches[0]
+
+        targets = [
+            {
+                'category': 'VISUAL C++',
+                'device': 'Microsoft Visual C++ 2012 Redistributable (x64)',
+                'pattern': r'visual\s*c\+\+\s*2012.*\(x64\)',
+                'min_version': (11, 0, 61030),
+                'best_version': '11.0.61030',
+                'install_ids': ['Microsoft.VCRedist.2012.x64'],
+                'install_queries': ['Microsoft Visual C++ 2012 Redistributable x64'],
+            },
+            {
+                'category': 'VISUAL C++',
+                'device': 'Microsoft Visual C++ 2012 Redistributable (x86)',
+                'pattern': r'visual\s*c\+\+\s*2012.*\(x86\)',
+                'min_version': (11, 0, 61030),
+                'best_version': '11.0.61030',
+                'install_ids': ['Microsoft.VCRedist.2012.x86'],
+                'install_queries': ['Microsoft Visual C++ 2012 Redistributable x86'],
+            },
+            {
+                'category': 'VISUAL C++',
+                'device': 'Microsoft Visual C++ 2013 Redistributable (x64)',
+                'pattern': r'visual\s*c\+\+\s*2013.*\(x64\)',
+                'min_version': (12, 0, 40664),
+                'best_version': '12.0.40664',
+                'install_ids': ['Microsoft.VCRedist.2013.x64'],
+                'install_queries': ['Microsoft Visual C++ 2013 Redistributable x64'],
+            },
+            {
+                'category': 'VISUAL C++',
+                'device': 'Microsoft Visual C++ 2013 Redistributable (x86)',
+                'pattern': r'visual\s*c\+\+\s*2013.*\(x86\)',
+                'min_version': (12, 0, 40664),
+                'best_version': '12.0.40664',
+                'install_ids': ['Microsoft.VCRedist.2013.x86'],
+                'install_queries': ['Microsoft Visual C++ 2013 Redistributable x86'],
+            },
+            {
+                'category': 'VISUAL C++',
+                'device': 'Microsoft Visual C++ 2015-2022 Redistributable (x64)',
+                'pattern': r'visual\s*c\+\+\s*(?:2015|2017|2019|2022|v14).*\(x64\)',
+                'min_version': (14, 40, 0),
+                'best_version': '14.40+ (2015-2022)',
+                'install_ids': ['Microsoft.VCRedist.2015+.x64'],
+                'install_queries': ['Microsoft Visual C++ 2015-2022 Redistributable x64', 'Microsoft Visual C++ v14 Redistributable x64'],
+            },
+            {
+                'category': 'VISUAL C++',
+                'device': 'Microsoft Visual C++ 2015-2022 Redistributable (x86)',
+                'pattern': r'visual\s*c\+\+\s*(?:2015|2017|2019|2022|v14).*\(x86\)',
+                'min_version': (14, 40, 0),
+                'best_version': '14.40+ (2015-2022)',
+                'install_ids': ['Microsoft.VCRedist.2015+.x86'],
+                'install_queries': ['Microsoft Visual C++ 2015-2022 Redistributable x86', 'Microsoft Visual C++ v14 Redistributable x86'],
+            },
+            {
+                'category': 'RUNTIME JOGOS',
+                'device': 'DirectX End-User Runtime (Jun 2010)',
+                'pattern': r'directx.*end-user runtime|directx runtime',
+                'min_version': (9, 29, 1974),
+                'best_version': 'Jun 2010 Runtime (legado para jogos antigos)',
+                'install_ids': ['Microsoft.DirectX'],
+                'install_queries': ['DirectX End-User Runtime June 2010'],
+            },
+        ]
+
+        runtime_recs = []
+        for t in targets:
+            found = _find_best(t['pattern'])
+            category = str(t.get('category', 'RUNTIME')).strip()
+            device = str(t.get('device', 'Runtime')).strip()
+            best_version = str(t.get('best_version', 'Mais recente')).strip()
+            queries = list(t.get('install_queries', []) or [])
+            ids = list(t.get('install_ids', []) or [])
+            min_ver = tuple(t.get('min_version', (0,)))
+
+            if 'directx' in device.lower() and not found and self._is_directx_runtime_present():
+                found = {
+                    'name': 'DirectX Runtime Files',
+                    'version': '9.29.1974',
+                }
+
+            if not found:
+                runtime_recs.append({
+                    'priority': 'ALTO',
+                    'category': category,
+                    'status': f'{device} não encontrado no sistema.',
+                    'current_version': '-',
+                    'best_version': best_version,
+                    'action': f'Instalar {device} para máxima compatibilidade/performance em jogos.',
+                    'detail': 'Biblioteca de runtime ausente pode reduzir desempenho, estabilidade e inicialização de jogos.',
+                    'device_name': device,
+                    'manufacturer': 'Microsoft',
+                    'install_ids': ids,
+                    'install_queries': queries,
+                })
+                continue
+
+            cur_ver = str((found or {}).get('version', '') or '-').strip()
+            cur_tuple = self._version_tuple(cur_ver)
+
+            if cur_tuple < min_ver:
+                runtime_recs.append({
+                    'priority': 'MÉDIO',
+                    'category': category,
+                    'status': f'{device} instalado, porém versão abaixo do ideal.',
+                    'current_version': cur_ver,
+                    'best_version': best_version,
+                    'action': f'Atualizar {device} para versão estável mais recente.',
+                    'detail': 'Atualização de runtime melhora compatibilidade de APIs e reduz risco de travamentos em jogos.',
+                    'device_name': device,
+                    'manufacturer': 'Microsoft',
+                    'install_ids': ids,
+                    'install_queries': queries,
+                })
+            else:
+                runtime_recs.append({
+                    'priority': 'INFO',
+                    'category': category,
+                    'status': f'{device} detectado e atualizado.',
+                    'current_version': cur_ver,
+                    'best_version': best_version,
+                    'action': 'Melhor runtime já instalado.',
+                    'detail': 'Componente de runtime está em nível adequado para jogos.',
+                    'device_name': device,
+                    'manufacturer': 'Microsoft',
+                    'install_ids': ids,
+                    'install_queries': queries,
+                })
+
+        full_recs = recs + runtime_recs
+        high = 0
+        med = 0
+        for r in full_recs:
+            p = str((r or {}).get('priority', '')).upper()
+            if p.startswith('CRÍTICO') or p.startswith('CRITICO') or p.startswith('ALTO'):
+                high += 1
+            elif p.startswith('MÉDIO') or p.startswith('MEDIO'):
+                med += 1
+
+        base_summary = str(base.get('summary', '') or '').strip()
+        rt_summary = f'Runtimes checados: {len(runtime_recs)} itens ({high} altos/críticos, {med} médios no total da aba).'
+        summary = f'{base_summary} {rt_summary}'.strip()
+
+        base['summary'] = summary
+        base['recommendations'] = full_recs
+        return base
+
+    def _schedule_driver_cards_reflow(self):
+        if self._driver_reflow_job is not None:
+            try:
+                self.root.after_cancel(self._driver_reflow_job)
+            except:
+                pass
+            self._driver_reflow_job = None
+
+        self._driver_reflow_job = self.root.after(180, self._reflow_driver_cards)
+
+    def _set_driver_install_buttons_state(self, enabled: bool):
+        for btn in list(self._driver_install_buttons or []):
+            try:
+                if btn and btn.winfo_exists():
+                    btn.configure(state='normal' if enabled else 'disabled')
+            except:
+                pass
+
+    def _driver_rec_key(self, rec: dict):
+        r = rec or {}
+        cat = str(r.get('category', '') or '').strip().lower()
+        dev = str(r.get('device_name', '') or '').strip().lower()
+        mfg = str(r.get('manufacturer', '') or '').strip().lower()
+        return f"{cat}|{dev}|{mfg}"
+
+    def _show_driver_card_progress(self, rec: dict):
+        target_key = self._driver_rec_key(rec)
+        self._driver_install_target_key = target_key
+
+        for key, w in list((self._driver_card_progress_widgets or {}).items()):
+            try:
+                wrap = w.get('wrap')
+                if not wrap or not wrap.winfo_exists():
+                    continue
+                if key == target_key:
+                    if not wrap.winfo_ismapped():
+                        wrap.pack(fill='x', pady=(8, 0))
+                    self._refresh_driver_card_height(rec)
+                else:
+                    if wrap.winfo_ismapped():
+                        wrap.pack_forget()
+            except:
+                pass
+
+    def _hide_driver_card_progress(self, rec: dict = None):
+        target_key = self._driver_rec_key(rec) if rec is not None else str(self._driver_install_target_key or '').strip()
+        if not target_key:
+            return
+
+        widgets = (self._driver_card_progress_widgets or {}).get(target_key) or {}
+        wrap = widgets.get('wrap')
+        if wrap:
+            try:
+                if wrap.winfo_exists() and wrap.winfo_ismapped():
+                    wrap.pack_forget()
+            except:
+                pass
+        self._refresh_driver_card_height(rec)
+        if rec is None and self._driver_install_target_key == target_key:
+            self._driver_install_target_key = ''
+
+    def _show_driver_manual_help(self, rec: dict, title: str, message: str = ''):
+        target_key = self._driver_rec_key(rec)
+        widgets = (self._driver_card_progress_widgets or {}).get(target_key) or {}
+        body = widgets.get('body')
+        card = widgets.get('card')
+        if not body or not card:
+            return
+
+        manual_wrap = widgets.get('manual_wrap')
+        if manual_wrap is None or not manual_wrap.winfo_exists():
+            manual_info = self._manual_download_info(rec)
+            manual_wrap = tk.Frame(body, bg='#0f1118')
+            tk.Frame(manual_wrap, bg='#2f6b9a', height=1).pack(fill='x')
+            tk.Label(
+                manual_wrap,
+                text='A instalação automática falhou. Use o link abaixo para baixar o driver manualmente.',
+                font=("Consolas", 10, "bold"),
+                fg='#c6d0e2',
+                bg='#0f1118',
+                anchor='w',
+                justify='left',
+                wraplength=780
+            ).pack(fill='x', padx=8, pady=(6, 2))
+            if message:
+                tk.Label(
+                    manual_wrap,
+                    text=message,
+                    font=("Consolas", 10),
+                    fg='#ffd166',
+                    bg='#0f1118',
+                    anchor='w',
+                    justify='left',
+                    wraplength=780
+                ).pack(fill='x', padx=8, pady=(0, 2))
+            tk.Label(
+                manual_wrap,
+                text=f"1. Abra o link oficial: {manual_info.get('label', 'download manual')}",
+                font=("Consolas", 10, "bold"),
+                fg='#7fc8ff',
+                bg='#0f1118',
+                anchor='w',
+                justify='left',
+                wraplength=780
+            ).pack(fill='x', padx=8, pady=(0, 2))
+            link_lbl = tk.Label(
+                manual_wrap,
+                text=manual_info.get('url', ''),
+                font=("Consolas", 10, "underline"),
+                fg='#7fc8ff',
+                bg='#0f1118',
+                cursor='hand2',
+                anchor='w',
+                justify='left',
+                wraplength=780
+            )
+            link_lbl.pack(fill='x', padx=8, pady=(0, 6))
+            link_lbl.bind('<Button-1>', lambda _evt, url=manual_info.get('url', ''): self._open_manual_download(url))
+
+            manual_btn = tk.Button(
+                manual_wrap,
+                text='2. ABRIR E BAIXAR',
+                font=("Consolas", 10, "bold"),
+                bg='#174e7a',
+                fg=WHITE,
+                activebackground='#216899',
+                activeforeground=WHITE,
+                relief='flat',
+                padx=10,
+                pady=6,
+                cursor='hand2',
+                command=lambda url=manual_info.get('url', ''): self._open_manual_download(url)
+            )
+            manual_btn.pack(anchor='w', padx=8, pady=(0, 8))
+            self._add_button_hover(manual_btn, '#174e7a', '#216899')
+
+            widgets['manual_wrap'] = manual_wrap
+            self._driver_card_progress_widgets[target_key] = widgets
+
+        try:
+            if not manual_wrap.winfo_ismapped():
+                manual_wrap.pack(fill='x', pady=(8, 0))
+            self._refresh_driver_card_height(rec)
+        except:
+            pass
+
+    def _set_active_card_progress(self, download_pct=None, install_pct=None, speed_bps=None, status_text=None):
+        key = str(self._driver_install_target_key or '').strip()
+        if not key:
+            return
+
+        widgets = (self._driver_card_progress_widgets or {}).get(key) or {}
+        wrap = widgets.get('wrap')
+        if not wrap:
+            return
+        try:
+            if wrap.winfo_exists() and not wrap.winfo_ismapped():
+                wrap.pack(fill='x', pady=(8, 0))
+        except:
+            pass
+
+        if status_text:
+            lbl = widgets.get('status_label')
+            if lbl:
+                try:
+                    lbl.configure(text=str(status_text))
+                except:
+                    pass
+
+        if download_pct is not None:
+            dl_canvas = widgets.get('download_canvas')
+            dl_pct_lbl = widgets.get('download_pct')
+            try:
+                dp = max(0, min(100, int(download_pct)))
+            except:
+                dp = 0
+            if dl_pct_lbl:
+                try:
+                    dl_pct_lbl.configure(text=f"{dp}%")
+                except:
+                    pass
+            self._draw_driver_progress_bar(dl_canvas, dp, '#d17f1a', '#5a2e0a')
+
+        if install_pct is not None:
+            in_canvas = widgets.get('install_canvas')
+            in_pct_lbl = widgets.get('install_pct')
+            try:
+                ip = max(0, min(100, int(install_pct)))
+            except:
+                ip = 0
+            if in_pct_lbl:
+                try:
+                    in_pct_lbl.configure(text=f"{ip}%")
+                except:
+                    pass
+            self._draw_driver_progress_bar(in_canvas, ip, '#1a89d1', '#17334a')
+
+        if speed_bps is not None:
+            speed_lbl = widgets.get('speed_label')
+            if speed_lbl:
+                try:
+                    speed_lbl.configure(text=self._format_speed_text(speed_bps))
+                except:
+                    pass
+
+    def _draw_driver_progress_bar(self, canvas, pct, color, border='#4a0d17'):
+        if not canvas:
+            return
+        try:
+            pct = max(0, min(100, int(pct)))
+            canvas.update_idletasks()
+            w = int(canvas.winfo_width() or 0)
+            h = int(canvas.winfo_height() or 20)
+            if w < 40:
+                return
+
+            fill_w = int((w * pct) / 100)
+            canvas.delete('all')
+            canvas.create_rectangle(0, 0, w, h, fill="#08090d", outline=border, width=1)
+            canvas.create_rectangle(2, 2, w - 2, h - 2, fill="#10131a", outline='')
+            if fill_w > 0:
+                end_x = min(w - 2, fill_w)
+                canvas.create_rectangle(2, 2, end_x, h - 2, fill=color, outline='')
+                canvas.create_rectangle(2, 2, end_x, 5, fill="#ffd0d6", outline='')
+
+            canvas.create_text(w // 2, h // 2, text=f"{pct}%", fill="#ffe1e4", font=("Consolas", 10, "bold"))
+        except:
+            pass
+
+    def _format_speed_text(self, bps):
+        try:
+            v = float(bps or 0.0)
+        except:
+            v = 0.0
+        if v <= 0:
+            return 'Velocidade: 0.00 MB/s'
+        mb = v / (1024.0 * 1024.0)
+        if mb >= 1:
+            return f'Velocidade: {mb:.2f} MB/s'
+        kb = v / 1024.0
+        return f'Velocidade: {kb:.0f} KB/s'
+
+    def _set_driver_download_progress(self, pct, speed_bps=None):
+        try:
+            pct = max(0, min(100, int(pct)))
+        except:
+            pct = 0
+        self._driver_download_prog_value = pct
+        if self._driver_download_prog_pct:
+            try:
+                self._driver_download_prog_pct.configure(text=f"{pct}%")
+            except:
+                pass
+        if self._driver_download_speed_label is not None and speed_bps is not None:
+            try:
+                self._driver_download_speed_label.configure(text=self._format_speed_text(speed_bps))
+            except:
+                pass
+        self._draw_driver_progress_bar(self._driver_download_prog_canvas, pct, '#d17f1a', '#5a2e0a')
+        self._set_active_card_progress(download_pct=pct, speed_bps=speed_bps)
+
+    def _set_driver_install_phase_progress(self, pct):
+        try:
+            pct = max(0, min(100, int(pct)))
+        except:
+            pct = 0
+        self._driver_install_phase_value = pct
+        if self._driver_install_prog_pct:
+            try:
+                self._driver_install_prog_pct.configure(text=f"{pct}%")
+            except:
+                pass
+        self._draw_driver_progress_bar(self._driver_install_phase_canvas, pct, '#1a89d1', '#17334a')
+        self._set_active_card_progress(install_pct=pct)
+
+    def _draw_driver_install_progress(self, pct):
+        # Mantido por compatibilidade: trata como progresso de instalação.
+        self._set_driver_install_phase_progress(pct)
+        if self._driver_download_prog_value <= 0 and pct > 0:
+            self._set_driver_download_progress(min(100, max(0, int(pct * 0.85))))
+
+    def _set_driver_install_progress(self, pct, text=None, color=None):
+        if color:
+            self._driver_install_prog_color = str(color)
+        if text and self._driver_install_prog_label:
+            try:
+                self._driver_install_prog_label.configure(text=str(text))
+            except:
+                pass
+        if text:
+            self._set_active_card_progress(status_text=text)
+        # Wrapper legado: aplica no estágio de instalação e atualiza download de forma suave.
+        self._draw_driver_install_progress(pct)
+
+    def _driver_vendor_package_ids(self, rec: dict):
+        category = str((rec or {}).get('category', '')).strip().upper()
+        device = str((rec or {}).get('device_name', '')).strip().lower()
+        manufacturer = str((rec or {}).get('manufacturer', '')).strip().lower()
+        combined = f"{manufacturer} {device}".strip()
+
+        if any(x in combined for x in ('nvidia', 'geforce', 'quadro')):
+            return ['Hawaii_Beach.TinyNvidiaUpdateChecker', 'Nvidia.PhysX', 'GlennDelahoy.SnappyDriverInstallerOrigin'], 'NVIDIA'
+        if any(x in combined for x in ('amd', 'radeon', 'ryzen', 'am4', 'am5')):
+            return ['AMD.AMDSoftwareCloudEdition', 'GlennDelahoy.SnappyDriverInstallerOrigin'], 'AMD'
+        if 'intel' in combined:
+            return ['Intel.IntelDriverAndSupportAssistant', 'GlennDelahoy.SnappyDriverInstallerOrigin'], 'INTEL'
+        if 'realtek' in combined:
+            return ['GlennDelahoy.SnappyDriverInstallerOrigin'], 'REALTEK'
+
+        if category == 'GPU':
+            return [
+                'Intel.IntelDriverAndSupportAssistant',
+                'AMD.AMDSoftwareCloudEdition',
+                'Hawaii_Beach.TinyNvidiaUpdateChecker',
+                'GlennDelahoy.SnappyDriverInstallerOrigin',
+            ], 'GPU'
+        if category == 'CHIPSET':
+            return ['Intel.IntelDriverAndSupportAssistant', 'AMD.AMDSoftwareCloudEdition', 'GlennDelahoy.SnappyDriverInstallerOrigin'], 'CHIPSET'
+        if category in ('REDE', 'AUDIO', 'ARMAZENAMENTO'):
+            return [
+                'Intel.IntelDriverAndSupportAssistant',
+                'AMD.AMDSoftwareCloudEdition',
+                'GlennDelahoy.SnappyDriverInstallerOrigin',
+            ], category
+        return [], category or 'DRIVER'
+
+    def _pick_driver_inventory_target(self, rec: dict):
+        items = list(self._driver_inventory or [])
+        if not items:
+            return {}
+
+        rec_name = str((rec or {}).get('device_name', '') or '').strip().lower()
+        rec_mfg = str((rec or {}).get('manufacturer', '') or '').strip().lower()
+        rec_cat = str((rec or {}).get('category', '') or '').strip().upper()
+        rec_name_norm = re.sub(r'[^a-z0-9]+', '', rec_name)
+
+        cat_classes = {
+            'GPU': {'display'},
+            'CHIPSET': {'system', 'processor'},
+            'REDE': {'net', 'netclient', 'netservice', 'nettrans'},
+            'AUDIO': {'media', 'audioendpoint', 'sound'},
+            'ARMAZENAMENTO': {'hdc', 'scsiadapter', 'storage', 'storport'},
+        }
+
+        best = {}
+        best_score = -1
+        for it in items:
+            if not isinstance(it, dict):
+                continue
+
+            name = str(it.get('device_name', '') or '').strip().lower()
+            mfg = str(it.get('manufacturer', '') or '').strip().lower()
+            dev_cls = str(it.get('device_class', '') or '').strip().lower()
+            name_norm = re.sub(r'[^a-z0-9]+', '', name)
+            score = 0
+
+            if rec_name_norm and name_norm == rec_name_norm:
+                score += 9
+            elif rec_name_norm and name_norm and (rec_name_norm in name_norm or name_norm in rec_name_norm):
+                score += 5
+
+            if rec_mfg and mfg:
+                if rec_mfg == mfg:
+                    score += 6
+                elif rec_mfg in mfg or mfg in rec_mfg:
+                    score += 3
+
+            if rec_cat and dev_cls in cat_classes.get(rec_cat, set()):
+                score += 4
+
+            if score > best_score:
+                best_score = score
+                best = it
+
+        return best if isinstance(best, dict) else {}
+
+    def _extract_winget_ids_from_search(self, text):
+        ids = []
+        for line in str(text or '').splitlines():
+            ln = line.strip()
+            if not ln or '---' in ln:
+                continue
+
+            low = ln.lower()
+            if low.startswith('name ') or low.startswith('nome ') or low.startswith('no package found'):
+                continue
+
+            m = re.findall(r'\b([A-Za-z0-9][A-Za-z0-9._-]{2,})\b', ln)
+            for token in m:
+                t = str(token).strip()
+                if '.' not in t:
+                    continue
+                if not re.search(r'[A-Za-z]', t):
+                    continue
+                if t.lower() in ('winget', 'msstore'):
+                    continue
+                ids.append(t)
+
+        clean = []
+        seen = set()
+        for i in ids:
+            k = i.lower()
+            if k in seen:
+                continue
+            seen.add(k)
+            clean.append(i)
+        return clean
+
+    def _dynamic_winget_driver_candidates(self, rec: dict, target: dict):
+        if not shutil.which('winget'):
+            return []
+
+        category = str((rec or {}).get('category', '')).strip().upper()
+        device = str((target or {}).get('device_name') or (rec or {}).get('device_name') or '').strip()
+        manufacturer = str((target or {}).get('manufacturer') or (rec or {}).get('manufacturer') or '').strip()
+        hw_blob = ' '.join([
+            str((target or {}).get('pnp_device_id', '') or ''),
+            ' '.join(list((target or {}).get('hardware_ids', []) or [])),
+        ]).upper()
+
+        def _vendor_terms_from_hw(blob: str):
+            terms = []
+            if 'VEN_8086' in blob:
+                terms.extend(['intel driver', 'intel network driver', 'intel wireless driver', 'intel chipset driver', 'intel rst driver'])
+            if 'VEN_10EC' in blob:
+                terms.extend(['realtek driver', 'realtek ethernet driver', 'realtek audio driver'])
+            if 'VEN_10DE' in blob:
+                terms.extend(['nvidia driver', 'nvidia graphics driver'])
+            if 'VEN_1022' in blob or 'VEN_1002' in blob:
+                terms.extend(['amd driver', 'amd chipset driver', 'amd raid driver', 'amd radeon driver'])
+            if 'VEN_14E4' in blob:
+                terms.extend(['broadcom driver', 'broadcom network driver'])
+            if 'VEN_168C' in blob or 'VEN_1969' in blob:
+                terms.extend(['qualcomm atheros driver', 'atheros network driver'])
+            if 'VEN_1A56' in blob:
+                terms.extend(['asmedia driver', 'asmedia storage driver'])
+            return terms
+
+        terms = []
+        rec_queries = (rec or {}).get('install_queries', [])
+        if isinstance(rec_queries, str):
+            rec_queries = [rec_queries]
+        if isinstance(rec_queries, list):
+            for q in rec_queries:
+                qq = str(q or '').strip()
+                if qq:
+                    terms.append(qq[:100])
+
+        if manufacturer and device:
+            terms.append(f"{manufacturer} {device}"[:90])
+        if device:
+            terms.append(device[:90])
+        if manufacturer:
+            terms.append(f"{manufacturer} driver"[:90])
+
+        terms.extend(_vendor_terms_from_hw(hw_blob))
+
+        if category == 'GPU':
+            terms.extend(['nvidia driver', 'amd radeon driver', 'intel arc driver'])
+        elif category == 'CHIPSET':
+            terms.extend(['intel chipset driver', 'amd chipset driver'])
+        elif category == 'REDE':
+            terms.extend(['realtek ethernet driver', 'intel wireless driver', 'broadcom network driver', 'qualcomm atheros driver'])
+        elif category == 'AUDIO':
+            terms.extend(['realtek audio driver', 'nahimic audio driver'])
+        elif category == 'ARMAZENAMENTO':
+            terms.extend(['intel rapid storage driver', 'intel rst driver', 'amd raid driver', 'nvme driver', 'storage controller driver'])
+        elif category in ('VISUAL C++', 'RUNTIME JOGOS', 'RUNTIME'):
+            terms.extend([
+                'Microsoft Visual C++ 2015-2022 Redistributable',
+                'Microsoft Visual C++ v14 Redistributable',
+                'DirectX End-User Runtime',
+            ])
+        else:
+            terms.append('driver support assistant')
+
+        # Remove termos duplicados mantendo ordem.
+        uniq_terms = []
+        seen_terms = set()
+        for t in terms:
+            key = str(t or '').strip().lower()
+            if not key or key in seen_terms:
+                continue
+            seen_terms.add(key)
+            uniq_terms.append(str(t).strip())
+
+        found = []
+        for query in uniq_terms[:6]:
+            cmd = ['winget', 'search', '--query', query, '--source', 'winget', '--accept-source-agreements', '--disable-interactivity']
+            try:
+                r = subprocess.run(cmd, capture_output=True, text=True, timeout=28)
+            except:
+                continue
+
+            output = f"{r.stdout or ''}\n{r.stderr or ''}"
+            ids = self._extract_winget_ids_from_search(output)
+            if ids:
+                found.extend(ids[:8])
+
+        # Ranqueia priorizando IDs com palavras-chave do fabricante/dispositivo/categoria.
+        cat_keywords = {
+            'GPU': ['nvidia', 'geforce', 'amd', 'radeon', 'intel', 'arc', 'graphics'],
+            'CHIPSET': ['chipset', 'intel', 'amd', 'supportassistant', 'driver'],
+            'REDE': ['ethernet', 'wireless', 'wifi', 'network', 'intel', 'realtek', 'killer', 'driver'],
+            'AUDIO': ['audio', 'realtek', 'nahimic', 'sound', 'driver'],
+            'ARMAZENAMENTO': ['storage', 'nvme', 'raid', 'rst', 'rapid', 'driver'],
+        }
+
+        mfg_low = manufacturer.lower()
+        dev_low = device.lower()
+        keys = cat_keywords.get(category, ['driver'])
+
+        ranked = []
+        seen = set()
+        for pid in found:
+            low = str(pid).lower()
+            if low in seen:
+                continue
+            seen.add(low)
+
+            score = 0
+            if mfg_low and mfg_low in low:
+                score += 12
+            if any(k in low for k in keys):
+                score += 7
+            if dev_low:
+                parts = [p for p in re.split(r'[^a-z0-9]+', dev_low) if len(p) >= 4]
+                for p in parts[:4]:
+                    if p in low:
+                        score += 3
+            if 'driver' in low or 'supportassistant' in low:
+                score += 4
+
+            ranked.append((score, pid))
+
+        ranked.sort(key=lambda x: x[0], reverse=True)
+        return [pid for _, pid in ranked[:10]]
+
+    def _driver_install_candidate_ids(self, rec: dict):
+        base_ids, vendor_label = self._driver_vendor_package_ids(rec)
+        target = self._pick_driver_inventory_target(rec)
+        dynamic_ids = self._dynamic_winget_driver_candidates(rec, target)
+        explicit_ids = (rec or {}).get('install_ids', [])
+        if isinstance(explicit_ids, str):
+            explicit_ids = [explicit_ids]
+        if not isinstance(explicit_ids, list):
+            explicit_ids = []
+
+        hw_blob = ' '.join([
+            str((target or {}).get('pnp_device_id', '') or ''),
+            ' '.join(list((target or {}).get('hardware_ids', []) or [])),
+        ]).upper()
+
+        ven_map = {
+            '8086': ('INTEL', ['Intel.IntelDriverAndSupportAssistant']),
+            '1022': ('AMD', ['AdvancedMicroDevices.AMDSoftware', 'AMD.AMDSoftware']),
+            '1002': ('AMD', ['AdvancedMicroDevices.AMDSoftware', 'AMD.AMDSoftware']),
+            '10DE': ('NVIDIA', ['NVIDIA.NVIDIAApp', 'Nvidia.GeForceExperience']),
+            '10EC': ('REALTEK', ['Realtek.SemiconductorCorp']),
+            '14E4': ('BROADCOM', ['Intel.IntelDriverAndSupportAssistant']),
+            '1969': ('ATHEROS', ['Intel.IntelDriverAndSupportAssistant']),
+        }
+
+        ven_ids = []
+        for ven, (_label, ids) in ven_map.items():
+            if f'VEN_{ven}' in hw_blob:
+                ven_ids.extend(ids)
+
+        merged = []
+        seen = set()
+        for pid in list(explicit_ids or []) + list(ven_ids or []) + list(base_ids or []) + list(dynamic_ids or []):
+            p = str(pid or '').strip()
+            if not p:
+                continue
+            k = p.lower()
+            if k in seen:
+                continue
+            seen.add(k)
+            merged.append(p)
+
+        return merged, vendor_label, target
+
+    def _repair_winget_sources(self, force=False):
+        if not shutil.which('winget'):
+            return False
+
+        try:
+            if force:
+                subprocess.run(
+                    ['winget', 'source', 'reset', '--force', '--disable-interactivity'],
+                    capture_output=True,
+                    text=True,
+                    timeout=45
+                )
+
+            src = subprocess.run(
+                ['winget', 'source', 'list'],
+                capture_output=True,
+                text=True,
+                timeout=20
+            )
+            txt = f"{src.stdout or ''}\n{src.stderr or ''}".lower()
+
+            if 'winget' not in txt:
+                subprocess.run(
+                    ['winget', 'source', 'add', '--name', 'winget', '--arg', 'https://cdn.winget.microsoft.com/cache'],
+                    capture_output=True,
+                    text=True,
+                    timeout=40
+                )
+
+            subprocess.run(
+                ['winget', 'source', 'update', '--disable-interactivity'],
+                capture_output=True,
+                text=True,
+                timeout=40
+            )
+            return True
+        except:
+            return False
+
+    def _enable_winget_hash_override(self):
+        if not shutil.which('winget'):
+            return False
+        try:
+            r = subprocess.run(
+                ['winget', 'settings', '--enable', 'InstallerHashOverride'],
+                capture_output=True,
+                text=True,
+                timeout=20
+            )
+            return r.returncode == 0
+        except:
+            return False
+
+    def _is_success_exitcode(self, rc):
+        try:
+            r = int(rc)
+        except:
+            return False
+        # 0=ok, 3010/1641=ok com reboot pendente
+        return r in (0, 3010, 1641)
+
+    def _run_local_installer_silent(self, installer_path, timeout_sec=180):
+        ext = os.path.splitext(str(installer_path or '').lower())[1]
+        cmds = []
+        if ext == '.msi':
+            cmds = [
+                ['msiexec', '/i', installer_path, '/qn', '/norestart'],
+            ]
+        elif ext == '.exe':
+            cmds = [
+                [installer_path, '/quiet', '/norestart'],
+                [installer_path, '/q', '/norestart'],
+                [installer_path, '/silent'],
+                [installer_path, '/S'],
+                [installer_path, '-s'],
+            ]
+        else:
+            return False, 'Formato de instalador não suportado'
+
+        for cmd in cmds:
+            try:
+                r = subprocess.run(cmd, capture_output=True, text=True, timeout=max(45, int(timeout_sec)))
+                out = f"{r.stdout or ''}\n{r.stderr or ''}".lower()
+                if self._is_success_exitcode(r.returncode):
+                    return True, ''
+                if ('already installed' in out) or ('já está instalado' in out) or ('ja esta instalado' in out):
+                    return True, ''
+            except Exception as e:
+                last = str(e)
+            else:
+                last = out[:220]
+
+        return False, (last if 'last' in locals() else 'Falha ao executar instalador local')
+
+    def _winget_download_and_install_package(self, pkg_id, download_timeout=90, install_timeout=180):
+        root_cache = os.path.join(os.environ.get('PROGRAMDATA', r'C:\ProgramData'), 'AppexOptimizer', 'driver_cache')
+        safe = re.sub(r'[^A-Za-z0-9._-]+', '_', str(pkg_id or '').strip())[:80]
+        target_dir = os.path.join(root_cache, safe)
+
+        try:
+            os.makedirs(target_dir, exist_ok=True)
+        except:
+            pass
+
+        dl_cmd = [
+            'winget', 'download', '--id', str(pkg_id), '--exact', '--source', 'winget',
+            '--download-directory', target_dir,
+            '--accept-package-agreements', '--accept-source-agreements', '--disable-interactivity', '--ignore-security-hash'
+        ]
+
+        try:
+            d = subprocess.run(dl_cmd, capture_output=True, text=True, timeout=max(45, int(download_timeout)))
+        except Exception as e:
+            return False, str(e)
+
+        dl_out = f"{d.stdout or ''}\n{d.stderr or ''}".lower()
+        if d.returncode != 0 and ('already downloaded' not in dl_out):
+            return False, (dl_out[:220] or 'Falha no winget download')
+
+        installers = []
+        try:
+            for root, _dirs, files in os.walk(target_dir):
+                for fn in files:
+                    fl = fn.lower()
+                    if fl.endswith('.msi') or fl.endswith('.exe'):
+                        installers.append(os.path.join(root, fn))
+        except Exception as e:
+            return False, str(e)
+
+        if not installers:
+            return False, 'Nenhum instalador baixado encontrado'
+
+        # Prioriza instaladores mais "principais".
+        installers.sort(key=lambda p: (0 if 'setup' in os.path.basename(p).lower() else 1, len(p)))
+
+        last_err = ''
+        for fp in installers[:6]:
+            ok, err = self._run_local_installer_silent(fp, timeout_sec=install_timeout)
+            if ok:
+                return True, ''
+            last_err = err or last_err
+
+        return False, (last_err[:220] if last_err else 'Falha nos instaladores baixados')
+
+    def _on_driver_install_click(self, rec: dict):
+        if self._driver_install_running:
+            self._set_status('Já existe uma instalação de driver em andamento...', YELLOW)
+            return
+
+        if not is_admin():
+            self._dlg_warn('Permissão necessária', 'Execute o app como Administrador para instalar drivers automaticamente.')
+            return
+
+        category = str((rec or {}).get('category', 'DRIVER')).strip()
+        device = str((rec or {}).get('device_name', '')).strip() or category
+
+        self._driver_install_running = True
+        self._set_driver_install_buttons_state(False)
+        if self._driver_scan_btn:
+            self._driver_scan_btn.configure(state='disabled')
+
+        if self._driver_status_label:
+            self._driver_status_label.configure(text=f'Instalando driver recomendado: {category} ({device[:46]})...')
+        self._show_driver_card_progress(rec)
+        self._set_driver_download_progress(0, speed_bps=0)
+        self._set_driver_install_phase_progress(0)
+        self._set_driver_download_progress(2, speed_bps=0)
+        self._set_driver_install_phase_progress(2)
+        self._set_driver_install_progress(3, text=f'Instalação de driver: preparando {category}...', color='#b80f22')
+        self._set_status(f'Instalando driver recomendado para {category}...', YELLOW)
+        self._log(f"[🧩] Instalação automática iniciada: {category} | {device}", 'head')
+
+        threading.Thread(target=self._do_driver_install, args=(dict(rec or {}),), daemon=True).start()
+
+    def _do_driver_install(self, rec: dict):
+        try:
+            category = str((rec or {}).get('category', 'DRIVER')).strip()
+            started_at = time.time()
+            overall_timeout = 60
+
+            def _remaining_budget(default_sec):
+                left = int(overall_timeout - (time.time() - started_at))
+                if left <= 0:
+                    return 0
+                return max(5, min(int(default_sec), left))
+
+            self._repair_winget_sources(force=False)
+            package_ids, vendor_label, target = self._driver_install_candidate_ids(rec)
+
+            if not shutil.which('winget'):
+                self.root.after(0, lambda: self._after_driver_install(rec, {'reason': 'WINGET_MISSING', 'matched': 0, 'reboot': False}, None))
+                return
+
+            if not package_ids:
+                self._repair_winget_sources(force=True)
+                package_ids, vendor_label, target = self._driver_install_candidate_ids(rec)
+
+            if not package_ids:
+                self.root.after(0, lambda: self._after_driver_install(rec, {'reason': 'NO_VENDOR_FLOW', 'matched': 0, 'reboot': False}, None))
+                return
+
+            target_name = str((target or {}).get('device_name') or (rec or {}).get('device_name') or category).strip()
+            target_mfg = str((target or {}).get('manufacturer') or (rec or {}).get('manufacturer') or '').strip()
+            rec_queries = (rec or {}).get('install_queries', [])
+            if isinstance(rec_queries, str):
+                rec_queries = [rec_queries]
+            if not isinstance(rec_queries, list):
+                rec_queries = []
+
+            self.root.after(0, lambda t=target_name: self._set_driver_install_progress(
+                7,
+                text=f'Instalação de driver: buscando pacote para {t[:54]}...'
+            ))
+            self.root.after(0, lambda: self._set_driver_download_progress(6, speed_bps=0))
+            self.root.after(0, lambda: self._set_driver_install_phase_progress(4))
+
+            installed_package = ''
+            last_error = ''
+
+            def _run_install_with_progress(cmd, stage_text):
+                nonlocal last_error
+                stage_low = str(stage_text or '').lower()
+                force_download_stage = ('baixando' in stage_low) or ('download' in stage_low)
+                force_install_stage = ('instalando' in stage_low) or ('install' in stage_low)
+
+                try:
+                    proc = subprocess.Popen(
+                        cmd,
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                        text=False
+                    )
+                except Exception as e:
+                    last_error = str(e)
+                    return 1
+
+                pulse_dl = max(1, int(self._driver_download_prog_value or 0))
+                pulse_in = max(1, int(self._driver_install_phase_value or 0))
+                started = time.time()
+                hard_timeout = _remaining_budget(10)
+                if hard_timeout <= 0:
+                    last_error = 'Tempo máximo global de instalação atingido.'
+                    return 1
+
+                while proc.poll() is None:
+                    elapsed = time.time() - started
+                    if elapsed > hard_timeout:
+                        try:
+                            proc.kill()
+                        except:
+                            pass
+                        last_error = f'Timeout de instalação após {int(hard_timeout)}s'
+                        return 1
+
+                    if force_download_stage and not force_install_stage:
+                        pulse_dl = min(96, pulse_dl + 3)
+                        pulse_in = min(8, pulse_in + 1)
+                        fake_speed = (2.4 + (pulse_dl % 7) * 0.35) * 1024 * 1024
+                        self.root.after(0, lambda p=pulse_dl, sp=fake_speed: self._set_driver_download_progress(p, speed_bps=sp))
+                        self.root.after(0, lambda p=pulse_in: self._set_driver_install_phase_progress(p))
+                    elif force_install_stage:
+                        pulse_dl = 100
+                        pulse_in = min(96, pulse_in + 3)
+                        self.root.after(0, lambda p=pulse_dl: self._set_driver_download_progress(p, speed_bps=0))
+                        self.root.after(0, lambda p=pulse_in: self._set_driver_install_phase_progress(p))
+                    else:
+                        pulse_dl = min(94, pulse_dl + 3)
+                        fake_speed = (1.8 + (pulse_dl % 5) * 0.25) * 1024 * 1024
+                        self.root.after(0, lambda p=pulse_dl, sp=fake_speed: self._set_driver_download_progress(p, speed_bps=sp))
+
+                    time.sleep(0.08)
+
+                rc = 1
+                try:
+                    rc = int(proc.returncode)
+                except:
+                    rc = 1
+
+                if rc == 0:
+                    self.root.after(0, lambda: self._set_driver_download_progress(100, speed_bps=0))
+                    self.root.after(0, lambda: self._set_driver_install_phase_progress(100))
+
+                return rc
+
+            try:
+                subprocess.run(
+                    ['winget', 'source', 'update', '--disable-interactivity'],
+                    capture_output=True,
+                    text=True,
+                    timeout=12
+                )
+            except:
+                pass
+
+            self._enable_winget_hash_override()
+
+            candidate_ids = list(package_ids or [])[:6]
+            for idx, pkg_id in enumerate(candidate_ids, start=1):
+                if _remaining_budget(5) <= 0:
+                    last_error = 'Tempo máximo global de instalação atingido.'
+                    break
+
+                self.root.after(0, lambda p=6 + idx * 4, v=vendor_label, pid=pkg_id: self._set_driver_install_progress(
+                    p,
+                    text=f'Instalação de driver: preparando pacote {v} ({pid})...'
+                ))
+
+                exact_cmd = [
+                    'winget', 'install', '--id', pkg_id, '--exact', '--source', 'winget', '--silent',
+                    '--accept-package-agreements', '--accept-source-agreements', '--disable-interactivity', '--force'
+                ]
+                rc = _run_install_with_progress(exact_cmd, f'baixando {category}')
+                if rc == 0:
+                    installed_package = pkg_id
+                    break
+
+                hash_retry = list(exact_cmd) + ['--ignore-security-hash']
+                rc = _run_install_with_progress(hash_retry, f'baixando {category}')
+                if rc == 0:
+                    installed_package = pkg_id
+                    break
+
+            if not installed_package and candidate_ids and _remaining_budget(8) > 0:
+                pkg_id = candidate_ids[0]
+                self.root.after(0, lambda pid=pkg_id: self._set_driver_install_progress(
+                    92,
+                    text=f'Instalação de driver: fallback download local ({pid})...'
+                ))
+                ok, err = self._winget_download_and_install_package(
+                    pkg_id,
+                    download_timeout=_remaining_budget(10),
+                    install_timeout=_remaining_budget(10)
+                )
+                if ok:
+                    installed_package = f'DOWNLOAD:{pkg_id}'
+                elif err:
+                    last_error = err
+
+            if not installed_package:
+                ids_for_rec = (rec or {}).get('install_ids', [])
+                if isinstance(ids_for_rec, str):
+                    ids_for_rec = [ids_for_rec]
+                if 'Microsoft.DirectX' in list(ids_for_rec or []) and self._is_directx_runtime_present():
+                    installed_package = 'DIRECTX_FILES_DETECTED'
+
+            if not installed_package:
+                payload = {'reason': 'NO_VENDOR_PACKAGE', 'matched': 0, 'reboot': False, 'error': last_error[:220]}
+                self.root.after(0, lambda p=payload: self._after_driver_install(rec, p, None))
+                return
+
+            try:
+                subprocess.run(['pnputil', '/scan-devices'], capture_output=True, text=True, timeout=10)
+            except:
+                pass
+
+            payload = {
+                'reason': 'INSTALLED_VENDOR_TOOL',
+                'matched': 1,
+                'package': installed_package,
+            }
+            self.root.after(0, lambda p=payload: self._after_driver_install(rec, p, None))
+        except Exception as e:
+            self.root.after(0, lambda err=e: self._after_driver_install(rec, {}, err))
+
+    def _after_driver_install(self, rec: dict, payload, error):
+        self._driver_install_running = False
+        self._set_driver_install_buttons_state(True)
+        if self._driver_scan_btn:
+            self._driver_scan_btn.configure(state='normal')
+
+        category = str((rec or {}).get('category', 'DRIVER')).strip()
+
+        if error:
+            if self._driver_status_label:
+                self._driver_status_label.configure(text='Falha ao instalar driver recomendado. Tentando atualizador interno...')
+            self._set_driver_download_progress(self._driver_download_prog_value or 0, speed_bps=0)
+            self._set_driver_install_phase_progress(self._driver_install_phase_value or 0)
+            self._set_driver_install_progress(100, text='Instalação de driver: falha', color='#a31322')
+            self._hide_driver_card_progress(rec)
+            launched = self._launch_internal_driver_updater_async(
+                rec,
+                on_failure=lambda _msg, _info: self._show_driver_manual_help(
+                    rec,
+                    'Não consegui abrir o atualizador interno. Use o link oficial abaixo para instalar manualmente.',
+                    'Se a janela do atualizador não abriu, baixe pelo link oficial e tente novamente.'
+                )
+            )
+            if launched:
+                return
+            self._show_driver_manual_help(
+                rec,
+                'Não consegui abrir o atualizador interno. Use o link oficial abaixo para instalar manualmente.',
+                'Se a janela do atualizador não abriu, baixe pelo link oficial e tente novamente.'
+            )
+            self._set_status('Falha na instalação automática de driver', RED2)
+            self._log(f"[ERRO] Instalação automática ({category}) falhou: {error}", 'error')
+            return
+
+        data = payload if isinstance(payload, dict) else {}
+        reason = str(data.get('reason', '')).upper()
+        matched = int(data.get('matched', 0) or 0)
+        reboot = bool(data.get('reboot', False))
+
+        if reason == 'WINGET_MISSING':
+            if self._driver_status_label:
+                self._driver_status_label.configure(text='Winget não encontrado. Tentando atualizador interno...')
+            self._set_driver_download_progress(0, speed_bps=0)
+            self._set_driver_install_phase_progress(0)
+            self._set_driver_install_progress(100, text='Instalação de driver: winget não encontrado', color='#a35a13')
+            self._hide_driver_card_progress(rec)
+            launched = self._launch_internal_driver_updater_async(
+                rec,
+                on_failure=lambda _msg, _info: self._show_driver_manual_help(
+                    rec,
+                    'Não consegui abrir o atualizador interno. Use o link oficial abaixo para instalar manualmente.',
+                    'Se a janela do atualizador não abriu, baixe pelo link oficial e tente novamente.'
+                )
+            )
+            if launched:
+                return
+            self._show_driver_manual_help(
+                rec,
+                'Não consegui abrir o atualizador interno. Use o link oficial abaixo para instalar manualmente.',
+                'Se a janela do atualizador não abriu, baixe pelo link oficial e tente novamente.'
+            )
+            self._set_status('Winget não encontrado para instalação automática', YELLOW)
+            self._log(f"[AVISO] Winget não encontrado para instalar driver de {category} automaticamente.", 'warn')
+            return
+
+        if reason in ('NO_VENDOR_FLOW', 'NO_VENDOR_PACKAGE') or matched <= 0:
+            if self._driver_status_label:
+                self._driver_status_label.configure(text='Não foi possível instalar automaticamente. Abrindo atualizador interno...')
+            self._set_driver_download_progress(self._driver_download_prog_value or 0, speed_bps=0)
+            self._set_driver_install_phase_progress(self._driver_install_phase_value or 0)
+            self._set_driver_install_progress(100, text='Instalação de driver: sem pacote compatível', color='#a35a13')
+            self._hide_driver_card_progress(rec)
+            launched = self._launch_internal_driver_updater_async(
+                rec,
+                on_failure=lambda _msg, _info: self._show_driver_manual_help(
+                    rec,
+                    'Não consegui abrir o atualizador interno. Use o link oficial abaixo para instalar manualmente.',
+                    'Se a janela do atualizador não abriu, baixe pelo link oficial e tente novamente.'
+                )
+            )
+            if launched:
+                return
+            self._show_driver_manual_help(
+                rec,
+                'Não consegui abrir o atualizador interno. Use o link oficial abaixo para instalar manualmente.',
+                'Se a janela do atualizador não abriu, baixe pelo link oficial e tente novamente.'
+            )
+            manual_info = self._manual_download_info(rec)
+            self._log(
+                f"[INFO] Falha na instalação automática de {category}. Use o download manual: {manual_info.get('url', '')}",
+                'warn'
+            )
+            self._set_status('Nenhum pacote automático encontrado', YELLOW)
+            return
+
+        if self._driver_status_label:
+            self._driver_status_label.configure(text=f'Instalação de driver concluída para {category}. Reanalisando...')
+        self._set_driver_download_progress(100, speed_bps=0)
+        self._set_driver_install_phase_progress(100)
+        self._set_driver_install_progress(100, text=f'Instalação de driver: concluído ({category})', color='#2a9d4b')
+        self._hide_driver_card_progress(rec)
+
+        if reboot:
+            self._set_status('Driver instalado. Reinicie o Windows para concluir.', YELLOW)
+            self._log(f"[✓] Driver instalado para {category}. Reinicialização recomendada.", 'ok')
+        else:
+            self._set_status('Driver instalado com sucesso', GREEN)
+            self._log(f"[✓] Driver instalado para {category}.", 'ok')
+
+        # Reanalisa automaticamente para atualizar status e versões.
+        self.root.after(900, self._start_driver_scan)
+
+    def _reflow_driver_cards(self):
+        self._driver_reflow_job = None
+        if getattr(self, '_current_page', '') != 'drivers':
+            return
+        if not self._driver_last_render_profile:
+            return
+        try:
+            self._render_driver_profile(dict(self._driver_last_render_profile))
+        except:
+            pass
+
+    def _render_driver_profile(self, profile: dict):
+        if not self._driver_results_inner:
+            return
+
+        self._driver_last_render_profile = dict(profile or {})
+        self._driver_install_buttons = []
+        self._driver_card_progress_widgets = {}
+        self._driver_install_target_key = ''
+
+        for w in self._driver_results_inner.winfo_children():
+            w.destroy()
+
+        summary = str((profile or {}).get('summary', '') or 'Análise de drivers concluída.').strip()
+
+        header_card = tk.Frame(self._driver_results_inner, bg="#101521")
+        header_card.pack(fill='x', padx=8, pady=(8, 6))
+        tk.Frame(header_card, bg="#ff2d3f", height=2).pack(fill='x')
+        h_body = tk.Frame(header_card, bg="#101521")
+        h_body.pack(fill='x', padx=12, pady=10)
+        tk.Label(
+            h_body,
+            text='ANÁLISE DE DRIVERS PARA PERFORMANCE',
+            font=("Consolas", 14, "bold"),
+            fg=WHITE,
+            bg="#101521",
+            anchor='w',
+            justify='left'
+        ).pack(fill='x')
+        tk.Label(
+            h_body,
+            text=summary,
+            font=("Consolas", 12),
+            fg="#c6d0e2",
+            bg="#101521",
+            anchor='w',
+            justify='left',
+            wraplength=1100
+        ).pack(fill='x', pady=(4, 0))
+
+        recs = (profile or {}).get('recommendations', [])
+        if not recs:
+            tk.Label(
+                self._driver_results_inner,
+                text='Nenhuma recomendação disponível no momento.',
+                font=("Consolas", 12),
+                fg="#c6d0e2",
+                bg="#0f1118",
+                anchor='w',
+                justify='left',
+                padx=12,
+                pady=8
+            ).pack(fill='x', padx=8, pady=(0, 8))
+            return
+
+        try:
+            canvas_w = int(self._driver_results_inner.winfo_width() or 0)
+        except:
+            canvas_w = 0
+
+        if canvas_w < 200:
+            canvas_w = 1140
+
+        cols = 2 if canvas_w >= 1180 else 1
+        self._driver_layout_cols = cols
+        wrap_w = max(360, int((canvas_w - 230) / 2)) if cols == 2 else max(700, int(canvas_w - 110))
+
+        cards_grid = tk.Frame(self._driver_results_inner, bg='#0f1118')
+        cards_grid.pack(fill='x', padx=4, pady=(0, 8))
+        for cidx in range(cols):
+            cards_grid.grid_columnconfigure(cidx, weight=1, uniform='drvcol')
+
+        row_cards = {}
+
+        for idx, r in enumerate(recs, start=1):
+            pri = str((r or {}).get('priority', 'INFO')).strip()
+            cat = str((r or {}).get('category', 'GERAL')).strip()
+            status = str((r or {}).get('status', '')).strip()
+            cur = str((r or {}).get('current_version', '')).strip()
+            best = str((r or {}).get('best_version', '')).strip()
+            action = str((r or {}).get('action', '')).strip()
+            detail = str((r or {}).get('detail', '')).strip()
+
+            p_up = pri.upper()
+            pri_tag = 'drv-good'
+            if p_up.startswith('CRÍTICO') or p_up.startswith('CRITICO') or p_up.startswith('ALTO'):
+                pri_tag = 'drv-bad'
+            elif p_up.startswith('MÉDIO') or p_up.startswith('MEDIO'):
+                pri_tag = 'drv-med'
+
+            cur_txt = cur if cur else 'Não detectada'
+            best_txt = best if best else 'Não informada'
+            norm_cur = re.sub(r'\s+', '', cur_txt).lower()
+            norm_best = re.sub(r'\s+', '', best_txt).lower()
+            action_low = action.lower()
+            best_installed = (
+                ('melhor driver já instalado' in action_low)
+                or ('melhor runtime já instalado' in action_low)
+                or (norm_cur and norm_cur == norm_best)
+            )
+
+            pri_up = pri.upper()
+            pri_color = '#8affb0'
+            if pri_up.startswith('CRÍTICO') or pri_up.startswith('CRITICO'):
+                pri_color = '#ff5f73'
+            elif pri_up.startswith('ALTO'):
+                pri_color = '#ff8d9b'
+            elif pri_up.startswith('MÉDIO') or pri_up.startswith('MEDIO'):
+                pri_color = '#ffd166'
+
+            row = (idx - 1) // cols
+            col = (idx - 1) % cols
+
+            rec_card = tk.Frame(cards_grid, bg='#111826')
+            rec_card.grid(row=row, column=col, padx=6, pady=6, sticky='nsew')
+            row_cards.setdefault(row, []).append(rec_card)
+            tk.Frame(rec_card, bg=pri_color, height=2).pack(fill='x')
+
+            rec_body = tk.Frame(rec_card, bg='#111826')
+            rec_body.pack(fill='x', padx=12, pady=10)
+
+            top_row = tk.Frame(rec_body, bg='#111826')
+            top_row.pack(fill='x')
+
+            tk.Label(
+                top_row,
+                text=f'{idx:02d}. {cat}',
+                font=("Consolas", 13, "bold"),
+                fg='#ffb3bd',
+                bg='#111826',
+                anchor='w'
+            ).pack(side='left')
+
+            tk.Label(
+                top_row,
+                text=f'[{pri}]',
+                font=("Consolas", 12, "bold"),
+                fg=pri_color,
+                bg='#111826',
+                anchor='e'
+            ).pack(side='right')
+
+            if status:
+                tk.Label(
+                    rec_body,
+                    text=f'Status: {status}',
+                    font=("Consolas", 12),
+                    fg='#c6d0e2',
+                    bg='#111826',
+                    anchor='w',
+                    justify='left',
+                    wraplength=wrap_w
+                ).pack(fill='x', pady=(6, 0))
+
+            tk.Label(
+                rec_body,
+                text=f'Versão instalada: {cur_txt}',
+                font=("Consolas", 12, "bold"),
+                fg=WHITE,
+                bg='#111826',
+                anchor='w',
+                justify='left',
+                wraplength=wrap_w
+            ).pack(fill='x', pady=(6, 0))
+
+            tk.Label(
+                rec_body,
+                text=f'Versão recomendada: {best_txt}',
+                font=("Consolas", 12, "bold"),
+                fg='#ffd166' if not best_installed else '#8affb0',
+                bg='#111826',
+                anchor='w',
+                justify='left',
+                wraplength=wrap_w
+            ).pack(fill='x', pady=(2, 0))
+
+            if best_installed:
+                tk.Label(
+                    rec_body,
+                    text='Melhor driver já instalado.',
+                    font=("Consolas", 12, "bold"),
+                    fg='#8affb0',
+                    bg='#111826',
+                    anchor='w'
+                ).pack(fill='x', pady=(4, 0))
+            else:
+                install_btn = tk.Button(
+                    rec_body,
+                    text='⬇  INSTALAR DRIVER RECOMENDADO',
+                    font=("Consolas", 11, "bold"),
+                    bg="#8f1021",
+                    fg=WHITE,
+                    activebackground="#b5152c",
+                    activeforeground=WHITE,
+                    relief='flat',
+                    bd=1,
+                    highlightthickness=1,
+                    highlightbackground="#c93a4d",
+                    padx=12,
+                    pady=8,
+                    cursor='hand2',
+                    command=lambda rr=dict(r): self._on_driver_install_click(rr)
+                )
+                install_btn.pack(anchor='w', pady=(8, 0))
+                self._add_button_hover(install_btn, "#8f1021", "#b5152c")
+                self._driver_install_buttons.append(install_btn)
+
+            rec_key = self._driver_rec_key(r)
+            progress_wrap = tk.Frame(rec_body, bg='#0d1421')
+            # Só aparece quando o usuário clicar em instalar.
+
+            status_lbl = tk.Label(
+                progress_wrap,
+                text='Instalação de driver: aguardando ação',
+                font=("Consolas", 10, "bold"),
+                fg='#cdd7e9',
+                bg='#0d1421',
+                anchor='w',
+                justify='left'
+            )
+            status_lbl.pack(fill='x', padx=8, pady=(7, 2))
+
+            dl_head = tk.Frame(progress_wrap, bg='#0d1421')
+            dl_head.pack(fill='x', padx=8)
+            tk.Label(
+                dl_head,
+                text='Download',
+                font=("Consolas", 9, "bold"),
+                fg='#ffcf7a',
+                bg='#0d1421',
+                anchor='w'
+            ).pack(side='left')
+            speed_lbl = tk.Label(
+                dl_head,
+                text='Velocidade: 0.00 MB/s',
+                font=("Consolas", 9, "bold"),
+                fg='#a9b6cb',
+                bg='#0d1421',
+                anchor='e'
+            )
+            speed_lbl.pack(side='right')
+
+            dl_canvas = tk.Canvas(
+                progress_wrap,
+                height=16,
+                bg="#08090d",
+                bd=0,
+                highlightthickness=1,
+                highlightbackground="#5a2e0a"
+            )
+            dl_canvas.pack(fill='x', padx=8, pady=(2, 1))
+            dl_pct = tk.Label(
+                progress_wrap,
+                text='0%',
+                font=("Consolas", 9, "bold"),
+                fg=WHITE2,
+                bg='#0d1421',
+                anchor='e'
+            )
+            dl_pct.pack(fill='x', padx=8)
+
+            tk.Label(
+                progress_wrap,
+                text='Instalação',
+                font=("Consolas", 9, "bold"),
+                fg='#9ad0ff',
+                bg='#0d1421',
+                anchor='w'
+            ).pack(fill='x', padx=8, pady=(3, 0))
+
+            in_canvas = tk.Canvas(
+                progress_wrap,
+                height=16,
+                bg="#08090d",
+                bd=0,
+                highlightthickness=1,
+                highlightbackground="#17334a"
+            )
+            in_canvas.pack(fill='x', padx=8, pady=(2, 1))
+            in_pct = tk.Label(
+                progress_wrap,
+                text='0%',
+                font=("Consolas", 9, "bold"),
+                fg=WHITE2,
+                bg='#0d1421',
+                anchor='e'
+            )
+            in_pct.pack(fill='x', padx=8, pady=(0, 7))
+
+            self._draw_driver_progress_bar(dl_canvas, 0, '#d17f1a', '#5a2e0a')
+            self._draw_driver_progress_bar(in_canvas, 0, '#1a89d1', '#17334a')
+
+            self._driver_card_progress_widgets[rec_key] = {
+                'card': rec_card,
+                'body': rec_body,
+                'wrap': progress_wrap,
+                'status_label': status_lbl,
+                'download_canvas': dl_canvas,
+                'download_pct': dl_pct,
+                'speed_label': speed_lbl,
+                'install_canvas': in_canvas,
+                'install_pct': in_pct,
+            }
+
+            self._driver_card_progress_widgets[rec_key]['manual_wrap'] = None
+
+            if action:
+                tk.Label(
+                    rec_body,
+                    text=f'Ação: {action}',
+                    font=("Consolas", 12, "bold"),
+                    fg='#ffd0d6',
+                    bg='#111826',
+                    anchor='w',
+                    justify='left',
+                    wraplength=wrap_w
+                ).pack(fill='x', pady=(6, 0))
+
+            if detail:
+                tk.Label(
+                    rec_body,
+                    text=f'Detalhe: {detail}',
+                    font=("Consolas", 12),
+                    fg='#c6d0e2',
+                    bg='#111826',
+                    anchor='w',
+                    justify='left',
+                    wraplength=wrap_w
+                ).pack(fill='x', pady=(4, 0))
+
+        # Uniformiza altura dos cards por linha para manter o grid visualmente alinhado.
+        self.root.update_idletasks()
+        for cards in row_cards.values():
+            max_h = 0
+            for card in cards:
+                try:
+                    max_h = max(max_h, int(card.winfo_reqheight() or 0))
+                except:
+                    pass
+
+            if max_h <= 0:
+                continue
+
+            for card in cards:
+                try:
+                    card.configure(height=max_h)
+                    card.pack_propagate(False)
+                except:
+                    pass
+
+        if self._driver_install_running:
+            self._set_driver_install_buttons_state(False)
+
+        # Respiro visual no fim da página para o último card não ficar colado no rodapé.
+        tk.Frame(self._driver_results_inner, bg='#0f1118', height=28).pack(fill='x')
+
     # ── Optimize Page ────────────────────────────────────────────────────────
     def _build_page_optimize(self):
         page = tk.Frame(self.content_frame, bg=BG2)
@@ -4116,9 +7214,10 @@ if ($state_disable_defender_notifs -ne -1) { $disable_defender_notifs = ($state_
             try:
                 if getattr(self, '_current_page', '') != 'optimize':
                     return
-                delta = int(-1 * (evt.delta / 120))
-                if delta != 0:
-                    opt_canvas.yview_scroll(delta, 'units')
+                steps = self._mousewheel_steps(evt)
+                if steps:
+                    opt_canvas.yview_scroll(steps, 'units')
+                    return 'break'
             except:
                 pass
 
@@ -4174,6 +7273,29 @@ if ($state_disable_defender_notifs -ne -1) { $disable_defender_notifs = ($state_
             fg="#97a4bc",
             bg=card_bg
         ).pack(anchor='w', pady=(0, 8))
+
+        opt_actions = tk.Frame(opts_inner, bg=card_bg)
+        opt_actions.pack(anchor='w', fill='x', pady=(0, 8))
+
+        self._opt_select_all_btn = tk.Button(
+            opt_actions,
+            text="✓ Marcar todas as opções",
+            font=("Consolas", 10, "bold"),
+            bg="#12331f",
+            fg="#8ff0b3",
+            activebackground="#1d4a2f",
+            activeforeground=WHITE,
+            relief='flat',
+            bd=1,
+            highlightthickness=1,
+            highlightbackground="#2f9f64",
+            padx=10,
+            pady=6,
+            cursor='hand2',
+            command=self._select_all_opt_modules
+        )
+        self._opt_select_all_btn.pack(side='left')
+        self._add_button_hover(self._opt_select_all_btn, "#12331f", "#1d4a2f")
 
         tk.Label(
             opts_inner,
@@ -4951,6 +8073,26 @@ if ($state_disable_defender_notifs -ne -1) { $disable_defender_notifs = ($state_
             clean = clean[:87] + '...'
         self._status_base_color = color
         self.root.after(0, lambda: self._status_label.configure(text=f"● {clean}", fg=color))
+
+    def _mousewheel_steps(self, evt):
+        """Converte delta da roda em passos robustos (inclui wheels de alta resolução)."""
+        try:
+            d = int(getattr(evt, 'delta', 0) or 0)
+        except:
+            d = 0
+
+        if d == 0:
+            num = getattr(evt, 'num', None)
+            if num == 4:
+                return -1
+            if num == 5:
+                return 1
+            return 0
+
+        base = max(1, int(abs(d) / 120))
+        if abs(d) < 120:
+            base = 1
+        return -base if d > 0 else base
 
     def _animate_status_indicator(self):
         if not getattr(self, '_status_label', None):
@@ -6535,7 +9677,7 @@ if ($gamesTaskOn) { $score += 10 }
             return
 
         if self._running or self._opt_revert_running:
-            messagebox.showwarning("Aguarde", "Finalize a operação atual antes de limpar resíduos.")
+            self._dlg_warn("Aguarde", "Finalize a operação atual antes de limpar resíduos.")
             return
 
         self._junk_clean_running = True
@@ -6961,15 +10103,15 @@ if ($gamesTaskOn) { $score += 10 }
     # ── Optimize ─────────────────────────────────────────────────────────────
     def _start_optimize(self):
         if self._running:
-            messagebox.showwarning("Em execução", "Otimização já em andamento!")
+            self._dlg_warn("Em execução", "Otimização já em andamento!")
             return
 
         if self._opt_revert_running:
-            messagebox.showwarning("Aguarde", "Uma reversão está em andamento.")
+            self._dlg_warn("Aguarde", "Uma reversão está em andamento.")
             return
 
         if not is_admin():
-            messagebox.showerror(
+            self._dlg_error(
                 "Administrador necessário",
                 "Para aplicar otimizações permanentes, execute o app como Administrador."
             )
@@ -6979,7 +10121,7 @@ if ($gamesTaskOn) { $score += 10 }
         opts = {k: v.get() for k, v in self._opt_vars.items()}
 
         if not any(bool(v) for v in opts.values()):
-            messagebox.showwarning(
+            self._dlg_warn(
                 "Nenhuma opção selecionada",
                 "Marque pelo menos um módulo para aplicar.\n\n"
                 "Se você quer apenas remover os apps inúteis, marque a opção 'Remover apps inúteis e componentes da Microsoft'."
@@ -6988,7 +10130,7 @@ if ($gamesTaskOn) { $score += 10 }
 
         # Warn for legacy dangerous options
         if opts.get('disable_defender'):
-            ans = messagebox.askyesno(
+            ans = self._dlg_ask_yes_no(
                 "⚠ ATENÇÃO — Desativar Defender",
                 "Você marcou para DESATIVAR o Windows Defender.\n\n"
                 "Isso aumenta o risco de vírus e malware.\n"
@@ -6999,7 +10141,7 @@ if ($gamesTaskOn) { $score += 10 }
                 opts['disable_defender'] = False
 
         if opts.get('disable_wu'):
-            ans = messagebox.askyesno(
+            ans = self._dlg_ask_yes_no(
                 "⚠ ATENÇÃO — Desativar Windows Update",
                 "Desativar o Windows Update significa que seu\n"
                 "sistema não receberá patches de segurança.\n\n"
@@ -7007,6 +10149,46 @@ if ($gamesTaskOn) { $score += 10 }
             )
             if not ans:
                 opts['disable_wu'] = False
+
+        current_status = self._detect_optimization_modules_status()
+        selected_keys = [k for k, enabled in opts.items() if bool(enabled)]
+        already_keys = [k for k in selected_keys if bool(current_status.get(k, False))]
+        pending_keys = [k for k in selected_keys if not bool(current_status.get(k, False))]
+
+        def _opt_label(key: str) -> str:
+            return self._opt_base_texts.get(key, key)
+
+        if selected_keys:
+            already_txt = "\n".join(f"• {_opt_label(k)}" for k in already_keys) if already_keys else "• Nenhuma"
+            pending_txt = "\n".join(f"• {_opt_label(k)}" for k in pending_keys) if pending_keys else "• Nenhuma"
+            self._log(f"[INFO] Pré-verificação da otimização: {len(already_keys)} já ativos, {len(pending_keys)} pendentes.", "info")
+            if already_keys:
+                self._log("[~] Já ativos: " + ", ".join(_opt_label(k) for k in already_keys), "info")
+            if pending_keys:
+                self._log("[→] Ainda serão aplicados: " + ", ".join(_opt_label(k) for k in pending_keys), "info")
+
+            if not pending_keys:
+                self._dlg_info(
+                    "Tudo já está otimizado",
+                    "As opções marcadas já estavam aplicadas neste Windows.\n\n"
+                    f"Já otimizado:\n{already_txt}\n\n"
+                    "Nada novo será aplicado."
+                )
+                self._set_status("Tudo que foi marcado já estava otimizado", GREEN)
+                self._refresh_opt_modules_status_async()
+                return
+
+            continue_ans = self._dlg_ask_yes_no(
+                "Verificação prévia",
+                "O Windows já está parcialmente otimizado.\n\n"
+                f"Já ativos:\n{already_txt}\n\n"
+                f"Ainda serão aplicados:\n{pending_txt}\n\n"
+                "Deseja continuar apenas com o que falta?"
+            )
+            if not continue_ans:
+                self._set_status("Otimização cancelada após pré-verificação", YELLOW)
+                self._refresh_opt_modules_status_async()
+                return
 
         self._running = True
         self._opt_btn.configure(state='disabled', text="⏳  APLICANDO...", bg=GRAY)
@@ -7017,9 +10199,9 @@ if ($gamesTaskOn) { $score += 10 }
         self._stop_junk_clean_button_animation()
         self._btn_optimize.configure(state='disabled', text="⏳  APLICANDO...")
         self._show_page('log')
-        self._set_status("Aplicando módulos marcados...", RED)
+        self._set_status(f"Aplicando módulos pendentes ({len(pending_keys)}/{len(selected_keys)})...", RED)
 
-        threading.Thread(target=self._do_optimize, args=(opts,), daemon=True).start()
+        threading.Thread(target=self._do_optimize, args=(opts, current_status), daemon=True).start()
 
     def _update_progress(self, pct: int):
         self._prog_value = pct
@@ -7041,14 +10223,14 @@ if ($gamesTaskOn) { $score += 10 }
             self.root.after(0, lambda: self._prog_label.configure(
                 text="✅ Concluído! Reinicie o PC."))
 
-    def _do_optimize(self, opts: dict):
+    def _do_optimize(self, opts: dict, current_status: dict = None):
         try:
             optimizer = Optimizer(
                 log_cb=self._log,
                 progress_cb=self._update_progress,
-                ask_cb=lambda t, q: messagebox.askyesno(t, q)
+                ask_cb=lambda t, q: self._dlg_ask_yes_no(t, q)
             )
-            optimizer.run_full(opts)
+            optimizer.run_full(opts, current_status=current_status)
             self.root.after(0, self._optimize_done)
         except Exception as e:
             self._log(f"[ERRO FATAL] {str(e)}", "error")
@@ -7066,7 +10248,7 @@ if ($gamesTaskOn) { $score += 10 }
         self._refresh_opt_modules_status_async()
         self._start_optimize_hero_animation()
         self._set_status("Aplicação dos módulos concluída! Reinicie o PC.", GREEN)
-        messagebox.showinfo(
+        self._dlg_info(
             "✅ APPEX OPTIMIZER — Concluído!",
             "Módulos marcados aplicados com sucesso!\n\n"
             "Para aplicar TODAS as mudanças, reinicie o computador.\n\n"
@@ -7075,20 +10257,20 @@ if ($gamesTaskOn) { $score += 10 }
 
     def _on_revert_optimize_click(self):
         if self._running:
-            messagebox.showwarning("Em execução", "Aguarde a otimização terminar antes de reverter.")
+            self._dlg_warn("Em execução", "Aguarde a otimização terminar antes de reverter.")
             return
 
         if self._opt_revert_running:
             return
 
         if not is_admin():
-            messagebox.showerror(
+            self._dlg_error(
                 "Administrador necessário",
                 "Para reverter otimizações permanentes, execute o app como Administrador."
             )
             return
 
-        ans = messagebox.askyesno(
+        ans = self._dlg_ask_yes_no(
             "Reverter otimizações",
             "Isso vai restaurar configurações principais para padrão seguro do Windows.\n\n"
             "Deseja continuar?"
@@ -7115,7 +10297,7 @@ if ($gamesTaskOn) { $score += 10 }
             optimizer = Optimizer(
                 log_cb=self._log,
                 progress_cb=self._update_progress,
-                ask_cb=lambda t, q: messagebox.askyesno(t, q)
+                ask_cb=lambda t, q: self._dlg_ask_yes_no(t, q)
             )
             optimizer.revert_full()
         except Exception as e:
@@ -7137,7 +10319,7 @@ if ($gamesTaskOn) { $score += 10 }
 
         if ok:
             self._set_status('Reversão concluída. Reinicie o PC para aplicar tudo.', GREEN)
-            messagebox.showinfo(
+            self._dlg_info(
                 'Reversão concluída',
                 'Configurações principais foram restauradas para padrão seguro.\n\n'
                 'Reinicie o PC para aplicar todas as mudanças.'

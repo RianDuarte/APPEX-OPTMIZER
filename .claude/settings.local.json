@@ -1,0 +1,18 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(python -m pip install PyQt6)",
+      "Bash(python -c \"import PyQt6; from PyQt6.QtWidgets import QApplication; print\\(''PyQt6 OK''\\)\")",
+      "Bash(python -c \"import psutil; print\\(''psutil OK''\\)\")",
+      "Bash(python -m pip install psutil Pillow)",
+      "Bash(timeout 5 python main.py)",
+      "Bash(python -m venv .venv)",
+      "Bash(./.venv/Scripts/python.exe -m pip install PyQt6)",
+      "Bash(timeout 6 ./.venv/Scripts/python.exe main.py)",
+      "Bash(./.venv/Scripts/python.exe -c \"import ast; ast.parse\\(open\\(''main.py'',encoding=''utf-8-sig''\\).read\\(\\)\\); print\\(''SINTAXE OK''\\)\")",
+      "Bash(./.venv/Scripts/python.exe -c \":*)",
+      "Bash(./.venv/Scripts/python.exe -m pip install pythonnet)",
+      "Bash(ls *.exe *.config)"
+    ]
+  }
+}

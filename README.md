@@ -8,7 +8,7 @@
   <p>
     <img src="https://img.shields.io/badge/Python-3.9%2B-3776AB?style=for-the-badge&logo=python&logoColor=white" alt="Python" />
     <img src="https://img.shields.io/badge/Windows-10%2F11-0078D4?style=for-the-badge&logo=windows&logoColor=white" alt="Windows" />
-    <img src="https://img.shields.io/badge/Tkinter-Desktop-ff4d5e?style=for-the-badge" alt="Tkinter" />
+    <img src="https://img.shields.io/badge/PySide6-Qt%20Desktop-41b883?style=for-the-badge" alt="PySide6" />
     <img src="https://img.shields.io/badge/PyInstaller-Build-0C7BDC?style=for-the-badge" alt="PyInstaller" />
   </p>
 </div>
@@ -27,6 +27,7 @@
 
 ## Recursos
 
+- Interface principal migrada para Qt/PySide6 com o mesmo conjunto de abas e ações.
 - Energia, input, rede, memória e segurança em um único painel.
 - Scan de hardware com leitura local quando disponível.
 - Ajustes sensíveis com confirmação explícita.
@@ -54,6 +55,8 @@
 3. Revise os módulos e aplique o que quiser.
 4. Use a reversão quando necessário.
 
+Se quiser forçar a interface antiga em Tkinter, inicie com `APPEX_USE_TK=1`.
+
 ## Gerar o executável
 
 1. Clique com o botão direito em `BUILD.bat`.
@@ -71,7 +74,8 @@
 ## Stack
 
 - Python
-- Tkinter
+- Qt / PySide6
+- Tkinter (fallback legado)
 - PowerShell
 - PyInstaller
 - WMI / CIM / Performance Counters

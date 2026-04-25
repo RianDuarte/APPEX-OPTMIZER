@@ -12,7 +12,10 @@
       "Bash(./.venv/Scripts/python.exe -c \"import ast; ast.parse\\(open\\(''main.py'',encoding=''utf-8-sig''\\).read\\(\\)\\); print\\(''SINTAXE OK''\\)\")",
       "Bash(./.venv/Scripts/python.exe -c \":*)",
       "Bash(./.venv/Scripts/python.exe -m pip install pythonnet)",
-      "Bash(ls *.exe *.config)"
+      "Bash(ls *.exe *.config)",
+      "Bash(tasklist)",
+      "Bash(./.venv/Scripts/python.exe -c \"import ast; ast.parse\\(open\\(''main.py'', encoding=''utf-8-sig''\\).read\\(\\)\\); print\\(''SINTAXE OK''\\)\")",
+      "Bash(timeout 5 ./.venv/Scripts/python.exe main.py)"
     ]
   }
 }

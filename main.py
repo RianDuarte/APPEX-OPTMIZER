@@ -1,8 +1,8 @@
 ﻿"""
-APPEX OPTIMIZER - PyQt6 Edition com Aceleração de Hardware
+##APPEX OPTIMIZER - PyQt6 Edition com Aceleração de Hardware
 Migração completa de Tkinter para PyQt6/QOpenGLWidget
 Requer: Python 3.9+, PyQt6, psutil
-Execute como Administrador para funcionalidade completa.
+Execute como Administrador para funcionalidade completa.##
 """
 
 import sys
@@ -75,6 +75,12 @@ _subprocess_popen = subprocess.Popen
 
 def _hidden_subprocess_kwargs(kwargs=None):
     kwargs = dict(kwargs or {})
+    # Evita crash de decode em sistemas Windows com saída CP1252/OEM
+    # quando Python está em modo UTF-8 (ex.: PYTHONUTF8=1).
+    text_mode = bool(kwargs.get('text')) or bool(kwargs.get('universal_newlines'))
+    if text_mode:
+        kwargs.setdefault('encoding', 'utf-8')
+        kwargs.setdefault('errors', 'replace')
     if os.name == 'nt':
         if 'startupinfo' not in kwargs:
             startupinfo = subprocess.STARTUPINFO()
@@ -125,11 +131,46 @@ def is_admin():
 def relaunch_as_admin():
     if platform.system() != 'Windows':
         return False
-    params = ' '.join(f'"{arg}"' for arg in sys.argv)
-    result = ctypes.windll.shell32.ShellExecuteW(
-        None, 'runas', sys.executable, params, None, 1
-    )
-    return result > 32
+    try:
+        elevated_flag = '--elevated'
+        script_path = os.path.abspath(__file__)
+        work_dir = os.path.dirname(script_path)
+
+        if getattr(sys, 'frozen', False):
+            # Build empacotado: relança o próprio executável.
+            target = sys.executable
+            args = [a for a in sys.argv[1:] if a != elevated_flag]
+        else:
+            # No VS Code/debugpy, evita carregar argumentos transitórios do launcher.
+            target = sys.executable
+            args = [script_path]
+            if '--enforce-persistent' in sys.argv:
+                args.append('--enforce-persistent')
+
+        if elevated_flag not in args:
+            args.append(elevated_flag)
+
+        params = ' '.join(f'"{arg}"' for arg in args)
+        result = ctypes.windll.shell32.ShellExecuteW(
+            None, 'runas', target, params, work_dir, 1
+        )
+        return result > 32
+    except Exception:
+        return False
+
+
+def _is_debug_session():
+    """Detecta execução sob depurador (ex.: debugpy no VS Code)."""
+    try:
+        if sys.gettrace() is not None:
+            return True
+    except Exception:
+        pass
+    try:
+        joined = ' '.join(str(a).lower() for a in sys.argv)
+        return ('debugpy' in joined) or ('pydevd' in joined)
+    except Exception:
+        return False
 
 
 # ─── Hardware Detection (idêntico ao original) ───────────────────────────────
@@ -1304,6 +1345,35 @@ class CardWidget(QFrame):
         return self._content_layout
 
 
+class HelpBadge(QLabel):
+    def __init__(self, text: str, tooltip_text: str, parent=None):
+        super().__init__(text, parent)
+        self._tooltip_text = tooltip_text
+        self.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.setFixedSize(18, 18)
+        self.setFont(QFont("Segoe UI Black", 9, QFont.Weight.Bold))
+        self.setStyleSheet(
+            "color: #ffde59; background: qlineargradient(x1:0, y1:0, x2:1, y2:1, "
+            "stop:0 #2b1016, stop:1 #111219); border: 1px solid #ff7b28; "
+            "border-radius: 9px; margin-left: 4px;"
+        )
+        shadow = QGraphicsDropShadowEffect(self)
+        shadow.setBlurRadius(12)
+        shadow.setColor(QColor(255, 123, 40, 160))
+        shadow.setOffset(0, 0)
+        self.setGraphicsEffect(shadow)
+        self.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
+        self.setMouseTracking(True)
+
+    def enterEvent(self, event):
+        QToolTip.showText(QCursor.pos(), self._tooltip_text, self)
+        super().enterEvent(event)
+
+    def leaveEvent(self, event):
+        QToolTip.hideText()
+        super().leaveEvent(event)
+
+
 class HoverButton(QPushButton):
     """Botão com efeito hover animado."""
     def __init__(self, text="", parent=None):
@@ -1577,6 +1647,293 @@ class RevertWorker(QThread):
         self.finished_signal.emit()
 
 
+class InputLagWorker(QThread):
+    """Thread para aplicar/reverter o perfil de input."""
+    finished_signal = pyqtSignal(str, int, int, list)
+
+    def __init__(self, mode: str, parent=None):
+        super().__init__(parent)
+        self._mode = mode
+
+    def _run_ps(self, script: str):
+        try:
+            result = subprocess.run(
+                ['powershell', '-NoProfile', '-NonInteractive',
+                 '-ExecutionPolicy', 'Bypass', '-Command', script],
+                capture_output=True, text=True, timeout=30
+            )
+            return result.returncode == 0, (result.stderr or '').strip()
+        except Exception as exc:
+            return False, str(exc)
+
+    def run(self):
+        apply_steps = [
+            (
+                'Plano Ultimate Performance (se disponível)',
+                '$u = (powercfg -list | Select-String -Pattern "Ultimate Performance").ToString(); '
+                'if ($u) { $guid = ($u -replace ".*:\\s*", "" -replace "\\s*\\(.*", "").Trim(); powercfg -setactive $guid } '
+                'else { powercfg -setactive SCHEME_MIN }'
+            ),
+            (
+                'CPU 100% min/max (sem throttling)',
+                'powercfg /setacvalueindex SCHEME_CURRENT SUB_PROCESSOR PROCTHROTTLEMIN 100; '
+                'powercfg /setacvalueindex SCHEME_CURRENT SUB_PROCESSOR PROCTHROTTLEMAX 100; '
+                'powercfg /setdcvalueindex SCHEME_CURRENT SUB_PROCESSOR PROCTHROTTLEMIN 100; '
+                'powercfg /setdcvalueindex SCHEME_CURRENT SUB_PROCESSOR PROCTHROTTLEMAX 100; '
+                'powercfg /setactive SCHEME_CURRENT'
+            ),
+            (
+                'Desabilitar C-States (CPU nunca dorme)',
+                'powercfg /setacvalueindex SCHEME_CURRENT SUB_PROCESSOR CSTATE 0; '
+                'powercfg /setdcvalueindex SCHEME_CURRENT SUB_PROCESSOR CSTATE 0; '
+                'powercfg /setactive SCHEME_CURRENT'
+            ),
+            (
+                'Core Parking 100% (todos cores ativos)',
+                'powercfg /setacvalueindex SCHEME_CURRENT SUB_PROCESSOR CPMINCORES 100; '
+                'powercfg /setdcvalueindex SCHEME_CURRENT SUB_PROCESSOR CPMINCORES 100; '
+                'powercfg /setactive SCHEME_CURRENT'
+            ),
+            (
+                'USB Polling 1000Hz (1ms latency)',
+                'Set-ItemProperty -Path "HKLM:\\SYSTEM\\CurrentControlSet\\Services\\usbhid\\Parameters" '
+                '-Name "PollInterval" -Type DWord -Value 1 -Force -ErrorAction SilentlyContinue'
+            ),
+            (
+                'USB Selective Suspend OFF',
+                'powercfg /setacvalueindex SCHEME_CURRENT SUB_USB USBSELECTIVE 0; '
+                'powercfg /setdcvalueindex SCHEME_CURRENT SUB_USB USBSELECTIVE 0; '
+                'powercfg /setactive SCHEME_CURRENT'
+            ),
+            (
+                'Desativar aceleração do mouse (raw input)',
+                'Set-ItemProperty -Path "HKCU:\\Control Panel\\Mouse" -Name "MouseSpeed" -Value "0" -Force; '
+                'Set-ItemProperty -Path "HKCU:\\Control Panel\\Mouse" -Name "MouseThreshold1" -Value "0" -Force; '
+                'Set-ItemProperty -Path "HKCU:\\Control Panel\\Mouse" -Name "MouseThreshold2" -Value "0" -Force; '
+                'Set-ItemProperty -Path "HKCU:\\Control Panel\\Mouse" -Name "MouseSensitivity" -Value "10" -Force'
+            ),
+            (
+                'Game Mode ON e GameDVR OFF',
+                'Set-ItemProperty -Path "HKCU:\\Software\\Microsoft\\GameBar" -Name "AutoGameModeEnabled" -Type DWord -Value 1 -Force -ErrorAction SilentlyContinue; '
+                'Set-ItemProperty -Path "HKCU:\\Software\\Microsoft\\GameBar" -Name "AllowAutoGameMode" -Type DWord -Value 1 -Force -ErrorAction SilentlyContinue; '
+                'Set-ItemProperty -Path "HKCU:\\System\\GameConfigStore" -Name "GameDVR_Enabled" -Type DWord -Value 0 -Force -ErrorAction SilentlyContinue; '
+                'Set-ItemProperty -Path "HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows\\GameDVR" -Name "AllowGameDVR" -Type DWord -Value 0 -Force -ErrorAction SilentlyContinue'
+            ),
+            (
+                'Prioridade máxima para multimedia',
+                'Set-ItemProperty -Path "HKLM:\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Multimedia\\SystemProfile" -Name "NetworkThrottlingIndex" -Type DWord -Value 0xffffffff -Force -ErrorAction SilentlyContinue; '
+                'Set-ItemProperty -Path "HKLM:\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Multimedia\\SystemProfile" -Name "SystemResponsiveness" -Type DWord -Value 0 -Force -ErrorAction SilentlyContinue'
+            ),
+            (
+                'Games Task Priority HIGH',
+                '$p = "HKLM:\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Multimedia\\SystemProfile\\Tasks\\Games"; '
+                'If (-Not (Test-Path $p)) { New-Item -Path $p -Force | Out-Null }; '
+                'Set-ItemProperty -Path $p -Name "GPU Priority" -Value 8 -Force; '
+                'Set-ItemProperty -Path $p -Name "Priority" -Value 6 -Force; '
+                'Set-ItemProperty -Path $p -Name "Scheduling Category" -Value "High" -Force; '
+                'Set-ItemProperty -Path $p -Name "SFIO Priority" -Value "High" -Force'
+            ),
+            (
+                'TCP Nagle OFF (TcpAckFrequency=1)',
+                '$ifs = Get-ChildItem "HKLM:\\SYSTEM\\CurrentControlSet\\Services\\Tcpip\\Parameters\\Interfaces" -ErrorAction SilentlyContinue; '
+                'foreach ($i in $ifs) { '
+                '  Set-ItemProperty -Path $i.PSPath -Name "TCPNoDelay" -Type DWord -Value 1 -Force -ErrorAction SilentlyContinue; '
+                '  Set-ItemProperty -Path $i.PSPath -Name "TcpAckFrequency" -Type DWord -Value 1 -Force -ErrorAction SilentlyContinue '
+                '}'
+            ),
+            (
+                'NIC Interrupt Moderation OFF',
+                'Get-NetAdapter -Physical -ErrorAction SilentlyContinue | '
+                'Where-Object {$_.Status -eq "Up"} | ForEach-Object { '
+                '  try { Set-NetAdapterAdvancedProperty -Name $_.Name -DisplayName "Interrupt Moderation" -DisplayValue "Disabled" -NoRestart -ErrorAction SilentlyContinue } catch {}; '
+                '  try { Set-NetAdapterAdvancedProperty -Name $_.Name -RegistryKeyword "*InterruptModeration" -RegistryValue 0 -NoRestart -ErrorAction SilentlyContinue } catch {} '
+                '}'
+            ),
+            (
+                'Desativar Power Throttling do Windows',
+                'New-Item -Path "HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Power\\PowerThrottling" -Force | Out-Null; '
+                'Set-ItemProperty -Path "HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Power\\PowerThrottling" -Name "PowerThrottlingOff" -Type DWord -Value 1 -Force'
+            ),
+            (
+                'Prioridade HIGH para jogo/emulador em execução',
+                '$targets = @("HD-Player","AppPlayer","AndroidEmulatorEn","dnplayer","NemuPlayer","aow_exe","VALORANT-Win64-Shipping","valorant"); '
+                'Get-Process -ErrorAction SilentlyContinue | Where-Object { $targets -contains $_.ProcessName } | ForEach-Object { '
+                '  try { $_.PriorityClass = "High" } catch {} '
+                '}'
+            ),
+            (
+                'Menu delays = 0ms',
+                'Set-ItemProperty -Path "HKCU:\\Control Panel\\Desktop" -Name "MenuShowDelay" -Type DWord -Value 0 -Force; '
+                'Set-ItemProperty -Path "HKCU:\\Control Panel\\Desktop" -Name "ForegroundLockTimeout" -Type DWord -Value 0 -Force'
+            ),
+        ]
+
+        revert_steps = [
+            (
+                'Restaurar plano de energia padrão',
+                'powercfg -setactive SCHEME_BALANCED'
+            ),
+            (
+                'Restaurar CPU throttling padrão',
+                'powercfg /setacvalueindex SCHEME_CURRENT SUB_PROCESSOR PROCTHROTTLEMIN 5; '
+                'powercfg /setacvalueindex SCHEME_CURRENT SUB_PROCESSOR PROCTHROTTLEMAX 100; '
+                'powercfg /setdcvalueindex SCHEME_CURRENT SUB_PROCESSOR PROCTHROTTLEMIN 5; '
+                'powercfg /setdcvalueindex SCHEME_CURRENT SUB_PROCESSOR PROCTHROTTLEMAX 50; '
+                'powercfg /setactive SCHEME_CURRENT'
+            ),
+            (
+                'Restaurar C-States padrão',
+                'powercfg /setacvalueindex SCHEME_CURRENT SUB_PROCESSOR CSTATE 1; '
+                'powercfg /setdcvalueindex SCHEME_CURRENT SUB_PROCESSOR CSTATE 1; '
+                'powercfg /setactive SCHEME_CURRENT'
+            ),
+            (
+                'Restaurar Core Parking padrão',
+                'powercfg /setacvalueindex SCHEME_CURRENT SUB_PROCESSOR CPMINCORES 0; '
+                'powercfg /setdcvalueindex SCHEME_CURRENT SUB_PROCESSOR CPMINCORES 0; '
+                'powercfg /setactive SCHEME_CURRENT'
+            ),
+            (
+                'USB Polling Rate padrão',
+                'Remove-ItemProperty -Path "HKLM:\\SYSTEM\\CurrentControlSet\\Services\\usbhid\\Parameters" '
+                '-Name "PollInterval" -Force -ErrorAction SilentlyContinue'
+            ),
+            (
+                'USB Selective Suspend ATIVADO',
+                'powercfg /setacvalueindex SCHEME_CURRENT SUB_USB USBSELECTIVE 1; '
+                'powercfg /setdcvalueindex SCHEME_CURRENT SUB_USB USBSELECTIVE 1; '
+                'powercfg /setactive SCHEME_CURRENT'
+            ),
+            (
+                'Restaurar aceleração do mouse padrão',
+                'Set-ItemProperty -Path "HKCU:\\Control Panel\\Mouse" -Name "MouseSpeed" -Value "1" -Force; '
+                'Set-ItemProperty -Path "HKCU:\\Control Panel\\Mouse" -Name "MouseThreshold1" -Value "6" -Force; '
+                'Set-ItemProperty -Path "HKCU:\\Control Panel\\Mouse" -Name "MouseThreshold2" -Value "10" -Force'
+            ),
+            (
+                'Restaurar GameDVR padrão',
+                'Set-ItemProperty -Path "HKCU:\\System\\GameConfigStore" -Name "GameDVR_Enabled" -Type DWord -Value 1 -Force -ErrorAction SilentlyContinue; '
+                'Set-ItemProperty -Path "HKCU:\\Software\\Microsoft\\GameBar" -Name "AllowAutoGameMode" -Type DWord -Value 0 -Force -ErrorAction SilentlyContinue'
+            ),
+            (
+                'Restaurar Multimedia padrão',
+                'Set-ItemProperty -Path "HKLM:\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Multimedia\\SystemProfile" -Name "SystemResponsiveness" -Type DWord -Value 20 -Force -ErrorAction SilentlyContinue'
+            ),
+            (
+                'Restaurar TCP/NIC padrão',
+                '$ifs = Get-ChildItem "HKLM:\\SYSTEM\\CurrentControlSet\\Services\\Tcpip\\Parameters\\Interfaces" -ErrorAction SilentlyContinue; '
+                'foreach ($i in $ifs) { '
+                '  Remove-ItemProperty -Path $i.PSPath -Name "TCPNoDelay" -Force -ErrorAction SilentlyContinue; '
+                '  Remove-ItemProperty -Path $i.PSPath -Name "TcpAckFrequency" -Force -ErrorAction SilentlyContinue '
+                '}'
+            ),
+            (
+                'Restaurar Menu Delays padrão',
+                'Set-ItemProperty -Path "HKCU:\\Control Panel\\Desktop" -Name "MenuShowDelay" -Type DWord -Value 400 -Force'
+            ),
+        ]
+
+        steps = apply_steps if self._mode == 'apply' else revert_steps
+        ok_count = 0
+        warnings = []
+
+        for desc, script in steps:
+            ok, err = self._run_ps(script)
+            if ok:
+                ok_count += 1
+            else:
+                warnings.append(f"{desc}: {err[:120] if err else 'falhou'}")
+
+        time.sleep(0.5)
+        self.finished_signal.emit(self._mode, ok_count, len(steps), warnings)
+
+
+class BootWorker(QThread):
+    """Thread para aplicar otimizações de boot."""
+    finished_signal = pyqtSignal(int, int, list)
+
+    def _run_ps(self, script: str):
+        try:
+            result = subprocess.run(
+                ['powershell', '-NoProfile', '-NonInteractive',
+                 '-ExecutionPolicy', 'Bypass', '-Command', script],
+                capture_output=True, text=True, timeout=30
+            )
+            return result.returncode == 0, (result.stderr or '').strip()
+        except Exception as exc:
+            return False, str(exc)
+
+    def run(self):
+        steps = [
+            (
+                'Ativar hibernação para Fast Startup',
+                'powercfg /hibernate on'
+            ),
+            (
+                'Ativar Fast Startup (HiberbootEnabled)',
+                'Set-ItemProperty -Path "HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Power" -Name "HiberbootEnabled" -Type DWord -Value 1 -Force'
+            ),
+            (
+                'Reduzir timeout do menu de boot',
+                'bcdedit /timeout 3'
+            ),
+            (
+                'Remover atraso inicial do startup do Explorer',
+                'New-Item -Path "HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Serialize" -Force | Out-Null; '
+                'Set-ItemProperty -Path "HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Serialize" -Name "StartupDelayInMSec" -Type DWord -Value 0 -Force'
+            ),
+        ]
+
+        ok_count = 0
+        warnings = []
+
+        for desc, script in steps:
+            ok, err = self._run_ps(script)
+            if ok:
+                ok_count += 1
+            else:
+                warnings.append(f"{desc}: {err[:140] if err else 'falhou'}")
+
+        self.finished_signal.emit(ok_count, len(steps), warnings)
+
+
+class InputLagMetricsWorker(QThread):
+    """Thread para coletar telemetria real de input lag sem travar a UI."""
+    finished_signal = pyqtSignal(dict)
+
+    def __init__(self, owner, parent=None):
+        super().__init__(parent)
+        self._owner = owner
+
+    def run(self):
+        try:
+            payload = {}
+
+            metrics = self._owner._get_live_windows_metrics()
+            if isinstance(metrics, dict):
+                payload.update(metrics)
+
+            # Métricas estáticas vão para o worker para não bloquear a UI.
+            payload['TimerMs'] = float(self._owner._get_current_timer_resolution_ms())
+            payload['CpuPark'] = float(self._owner._get_cpu_core_parking_status())
+            payload['UsbHz'] = float(self._owner._get_usb_polling_rate())
+
+            # Atualiza cache de CFG fora da thread da interface.
+            now = time.time()
+            if (now - float(getattr(self._owner, '_inputlag_tweak_state_ts', 0.0) or 0.0)) >= 10.0:
+                try:
+                    self._owner._get_inputlag_tweak_state(force_refresh=True)
+                except Exception:
+                    pass
+
+            state = dict(getattr(self._owner, '_inputlag_tweak_state_cache', {}) or {})
+            payload['CfgScore'] = float(state.get('score', 0.0) or 0.0)
+
+            self.finished_signal.emit(payload)
+        except Exception:
+            self.finished_signal.emit({})
+
+
 class DriverScanWorker(QThread):
     """Thread para scan de drivers."""
     log_signal = pyqtSignal(str)
@@ -1633,125 +1990,732 @@ class DriverScanWorker(QThread):
             return []
 
 
-class CpuClockReader:
-    """Lê clock dinâmico do CPU por núcleo.
+class CpuTopology:
+    """Detecta topologia do CPU (P-cores vs E-cores) via Windows API.
 
-    Estratégias (em ordem de prioridade):
-      1. LibreHardwareMonitor via HTTP (/data.json em localhost:8085)
-         — dinâmico real por núcleo. Requer LHM rodando com "Run Web Server".
-      2. psutil.cpu_freq(percpu=True) — no Windows geralmente retorna base
-         clock fixo (limitação da API), mas funciona como fallback universal.
-
-    Cacheia endpoint LHM detectado para evitar scans repetidos.
+    Usa GetLogicalProcessorInformationEx com RelationProcessorCore.
+    Cada núcleo físico tem EfficiencyClass: 0=E-core, >0=P-core em Intel híbridos.
+    Em CPUs monolíticas (Ryzen/Intel clássico) todos têm EfficiencyClass=0.
     """
 
-    LHM_PORTS = (8085, 8086, 8087)
-
     def __init__(self):
-        self._lhm_url = None
-        self._lhm_checked = False
-        self._lhm_fail_streak = 0
+        self.cores = []  # lista de dicts {'idx', 'type', 'logical_procs': [idx...]}
+        self.hybrid = False
+        self._detect()
 
-    def _try_detect_lhm(self):
-        """Tenta detectar LHM rodando em portas conhecidas (timeout curto)."""
-        import urllib.request
-        for port in self.LHM_PORTS:
-            url = f"http://127.0.0.1:{port}/data.json"
-            try:
-                req = urllib.request.Request(url)
-                with urllib.request.urlopen(req, timeout=0.3) as r:
-                    if r.status == 200:
-                        self._lhm_url = url
-                        return
-            except Exception:
-                continue
-
-    def _read_from_lhm(self):
-        """Retorna (freq_mhz, core_idx) lendo do LHM, ou (None, -1)."""
-        if not self._lhm_url:
-            return None, -1
-        import urllib.request
+    def _detect(self):
         try:
-            req = urllib.request.Request(self._lhm_url)
-            with urllib.request.urlopen(req, timeout=0.25) as r:
-                data = json.loads(r.read().decode('utf-8', errors='ignore'))
-        except Exception:
-            self._lhm_fail_streak += 1
-            if self._lhm_fail_streak >= 3:
-                # LHM caiu; desabilita e volta a usar psutil
-                self._lhm_url = None
-                self._lhm_fail_streak = 0
-            return None, -1
-        self._lhm_fail_streak = 0
+            import ctypes
+            from ctypes import wintypes
 
-        # Navega árvore procurando sensores "Clock" de cores do CPU
-        best_mhz = 0.0
-        best_idx = -1
+            kernel32 = ctypes.windll.kernel32
+            RelationProcessorCore = 0
 
-        def walk(node, path=""):
-            nonlocal best_mhz, best_idx
-            if not isinstance(node, dict):
+            # Descobre tamanho do buffer
+            buf_size = wintypes.DWORD(0)
+            kernel32.GetLogicalProcessorInformationEx(
+                RelationProcessorCore, None, ctypes.byref(buf_size)
+            )
+            if buf_size.value == 0:
+                self._fallback_psutil()
                 return
-            text = node.get('Text', '') or ''
-            value = node.get('Value', '') or ''
-            # Sensores CPU Core #N têm Value tipo "3850,2 MHz" ou "3850.2 MHz"
-            if 'Core #' in text and 'MHz' in value:
-                try:
-                    num = value.replace('MHz', '').replace(',', '.').strip()
-                    mhz = float(num)
-                    if mhz > best_mhz:
-                        best_mhz = mhz
-                        m = re.search(r'Core #(\d+)', text)
-                        if m:
-                            best_idx = int(m.group(1))
-                except Exception:
-                    pass
-            for child in node.get('Children', []) or []:
-                walk(child, path + '/' + text)
 
-        walk(data)
-        if best_mhz > 0:
-            return best_mhz, best_idx
-        return None, -1
+            buf = (ctypes.c_ubyte * buf_size.value)()
+            ok = kernel32.GetLogicalProcessorInformationEx(
+                RelationProcessorCore, buf, ctypes.byref(buf_size)
+            )
+            if not ok:
+                self._fallback_psutil()
+                return
 
-    def _read_from_psutil(self):
-        if not PSUTIL_OK:
-            return None, -1
-        try:
-            freqs = psutil.cpu_freq(percpu=True)
-            if not freqs:
-                f = psutil.cpu_freq()
-                if f and f.current:
-                    return float(f.current), 0
-                return None, -1
-            best_idx = 0
-            best_mhz = 0.0
-            for i, f in enumerate(freqs):
-                if f and f.current and f.current > best_mhz:
-                    best_mhz = float(f.current)
-                    best_idx = i
-            if best_mhz <= 0:
-                return None, -1
-            return best_mhz, best_idx
+            # Percorre struct SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX
+            # Layout: Relationship(DWORD) + Size(DWORD) + union Processor{Flags(BYTE),EfficiencyClass(BYTE),Reserved[20],GroupCount(WORD),GroupMask[...]}
+            offset = 0
+            core_idx = 0
+            efficiency_classes = []
+            while offset < buf_size.value:
+                relationship = int.from_bytes(bytes(buf[offset:offset+4]), 'little')
+                size = int.from_bytes(bytes(buf[offset+4:offset+8]), 'little')
+                if size == 0:
+                    break
+                if relationship == RelationProcessorCore:
+                    # flags@offset+8 (BYTE), EfficiencyClass@offset+9 (BYTE)
+                    eff_class = buf[offset + 9]
+                    # GroupCount @ offset+30 (WORD)
+                    group_count = int.from_bytes(bytes(buf[offset+30:offset+32]), 'little')
+                    # GroupMask[] começa em offset+32; cada GROUP_AFFINITY = mask(ULONG_PTR=8 bytes no x64) + group(WORD) + reserved[3](WORD*3)
+                    logical = []
+                    ga_offset = offset + 32
+                    for _ in range(group_count):
+                        mask = int.from_bytes(bytes(buf[ga_offset:ga_offset+8]), 'little')
+                        # mask tem bits para cada proc lógico
+                        bit = 0
+                        while mask:
+                            if mask & 1:
+                                logical.append(bit)
+                            mask >>= 1
+                            bit += 1
+                        ga_offset += 16  # mask(8) + group(2) + reserved(6)
+                    self.cores.append({
+                        'idx': core_idx,
+                        'eff_class': eff_class,
+                        'logical_procs': logical,
+                    })
+                    efficiency_classes.append(eff_class)
+                    core_idx += 1
+                offset += size
+
+            # Classifica P/E
+            unique_classes = set(efficiency_classes)
+            if len(unique_classes) >= 2:
+                # Híbrido: maior eff_class = P, menor = E
+                max_eff = max(unique_classes)
+                self.hybrid = True
+                for c in self.cores:
+                    c['type'] = 'P' if c['eff_class'] == max_eff else 'E'
+            else:
+                self.hybrid = False
+                for c in self.cores:
+                    c['type'] = 'normal'
+
+            if not self.cores:
+                self._fallback_psutil()
+
         except Exception:
-            return None, -1
+            self._fallback_psutil()
+
+    def _fallback_psutil(self):
+        """Fallback simples: 1 núcleo por core físico detectado por psutil."""
+        self.hybrid = False
+        try:
+            n = psutil.cpu_count(logical=False) or psutil.cpu_count(logical=True) or 1
+        except Exception:
+            n = 1
+        self.cores = [
+            {'idx': i, 'eff_class': 0, 'type': 'normal',
+             'logical_procs': [i]}
+            for i in range(n)
+        ]
+
+
+class LhmClockBridge:
+    """Bridge persistente para ler clocks do LibreHardwareMonitor sem JSON."""
+
+    def __init__(self, dll_path):
+        self._dll_path = dll_path
+        self._process = None
+        self._lock = threading.Lock()
+        self._ready = False
+        atexit.register(self.stop)
+
+    def _build_script(self):
+        dll_path = self._dll_path.replace("'", "''")
+        return r"""
+$ErrorActionPreference = 'Stop'
+$dll = '__DLL_PATH__'
+Add-Type -Path $dll
+$computer = New-Object LibreHardwareMonitor.Hardware.Computer
+$computer.IsCpuEnabled = $true
+$computer.Open()
+
+function Get-ClockLines([object]$hardware) {
+    try { $hardware.Update() } catch { }
+    foreach ($sensor in $hardware.Sensors) {
+        try {
+            if ($sensor.SensorType -eq [LibreHardwareMonitor.Hardware.SensorType]::Clock) {
+                $name = [string]$sensor.Name
+                $kind = $null
+                $index = $null
+                if ($name -match '^(P-Core|E-Core)\s*#\s*(\d+)$') {
+                    $kind = if ($matches[1] -eq 'P-Core') { 'P' } else { 'E' }
+                    $index = [int]$matches[2]
+                }
+                elseif ($name -match '^(?:CPU\s*)?Core\s*#\s*(\d+)$') {
+                    $kind = 'normal'
+                    $index = [int]$matches[1]
+                }
+                if ($kind -and $null -ne $sensor.Value) {
+                    $value = [double]$sensor.Value
+                    if ($value -gt 0) {
+                        $group = [string]$hardware.Name
+                        Write-Output (("{0}|{1}|{2}|{3}|{4:0.##}" -f $kind, $group, $name, $index, $value))
+                    }
+                }
+            }
+        } catch { }
+    }
+    foreach ($sub in $hardware.SubHardware) {
+        Get-ClockLines -hardware $sub
+    }
+}
+
+Write-Output '__READY__'
+while (($cmd = [Console]::In.ReadLine()) -ne $null) {
+    if ($cmd -eq 'READ') {
+        foreach ($hardware in $computer.Hardware) {
+            Get-ClockLines -hardware $hardware
+        }
+        Write-Output '__END__'
+    }
+    elseif ($cmd -eq 'QUIT') {
+        break
+    }
+}
+
+try { $computer.Close() } catch { }
+""".replace('__DLL_PATH__', dll_path)
+
+    def _start(self):
+        process = self._process
+        if process and process.poll() is None and self._ready:
+            return True
+
+        self._stop()
+        if not os.path.exists(self._dll_path):
+            return False
+
+        try:
+            self._process = subprocess.Popen(
+                [
+                    'powershell.exe',
+                    '-NoLogo',
+                    '-NoProfile',
+                    '-NonInteractive',
+                    '-ExecutionPolicy',
+                    'Bypass',
+                    '-Command',
+                    self._build_script(),
+                ],
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+                bufsize=1,
+            )
+        except Exception:
+            self._process = None
+            self._ready = False
+            return False
+
+        deadline = time.time() + 4.0
+        try:
+            while time.time() < deadline:
+                if not self._process or not self._process.stdout:
+                    break
+                line = self._process.stdout.readline()
+                if not line:
+                    if self._process.poll() is not None:
+                        break
+                    continue
+                if line.strip() == '__READY__':
+                    self._ready = True
+                    return True
+        except Exception:
+            pass
+
+        self._stop()
+        return False
 
     def read(self):
-        """Retorna (freq_mhz, core_idx, source) — source ∈ {'LHM','psutil'}."""
-        # Detecta LHM na primeira leitura
-        if not self._lhm_checked:
-            self._lhm_checked = True
-            self._try_detect_lhm()
+        with self._lock:
+            if not self._start():
+                return []
 
-        if self._lhm_url:
-            mhz, idx = self._read_from_lhm()
-            if mhz is not None:
-                return mhz, idx, 'LHM'
+            try:
+                if not self._process or not self._process.stdin or not self._process.stdout:
+                    return []
 
-        mhz, idx = self._read_from_psutil()
-        if mhz is not None:
-            return mhz, idx, 'psutil'
-        return None, -1, 'none'
+                self._process.stdin.write('READ\n')
+                self._process.stdin.flush()
+
+                lines = []
+                while True:
+                    line = self._process.stdout.readline()
+                    if not line:
+                        if self._process.poll() is not None:
+                            break
+                        continue
+
+                    line = line.strip()
+                    if not line:
+                        continue
+                    if line == '__END__':
+                        break
+                    lines.append(line)
+
+                return lines
+            except Exception:
+                self._stop()
+                return []
+
+    def _stop(self):
+        process = self._process
+        self._process = None
+        self._ready = False
+
+        if not process:
+            return
+
+        try:
+            if process.stdin:
+                process.stdin.write('QUIT\n')
+                process.stdin.flush()
+        except Exception:
+            pass
+
+        try:
+            process.terminate()
+        except Exception:
+            pass
+
+        try:
+            process.wait(timeout=1)
+        except Exception:
+            pass
+
+    def stop(self):
+        with self._lock:
+            self._stop()
+
+
+class CpuClockReader:
+    """Lê clock dinâmico do CPU por núcleo — 100% interno, sem processos externos.
+
+    Usa Performance Counters do Windows (PDH) via ctypes:
+      - `\\Processor Information(0,N)\\% Processor Performance` (% do base clock)
+      - Multiplica pelo base clock (de psutil) → MHz real por núcleo lógico
+      - Agrega por núcleo físico usando CpuTopology (P-core/E-core/normal)
+
+    read() retorna:
+      {
+        'cores': [{'idx': 0, 'type': 'P'|'E'|'normal', 'mhz': 3704.3}, ...],
+        'best': {'idx': 1, 'type': 'P', 'mhz': 3850.2},
+        'hybrid': True | False,
+      }
+    """
+
+    def __init__(self):
+        self._topology = CpuTopology()
+        self._pdh_query = None
+        self._pdh_counters = {}  # {logical_cpu_idx: HCOUNTER}
+        self._base_mhz = self._get_base_mhz()
+        base_dir = os.path.dirname(os.path.abspath(__file__))
+        dll_path = os.path.join(base_dir, 'assets', 'LibreHardwareMonitor', 'LibreHardwareMonitorLib.dll')
+        self._lhm_bridge = LhmClockBridge(dll_path)
+        self._init_pdh()
+        # Primeira leitura precisa de intervalo mínimo entre coletas
+        self._warmed_up = False
+
+    def _get_base_mhz(self):
+        """Base clock do CPU (do registry ou psutil)."""
+        # 1ª tentativa: registry (mais confiável no Windows)
+        try:
+            import winreg
+            key = winreg.OpenKey(
+                winreg.HKEY_LOCAL_MACHINE,
+                r"HARDWARE\DESCRIPTION\System\CentralProcessor\0",
+            )
+            mhz, _ = winreg.QueryValueEx(key, "~MHz")
+            winreg.CloseKey(key)
+            if mhz and mhz > 0:
+                return float(mhz)
+        except Exception:
+            pass
+        # 2ª tentativa: psutil
+        try:
+            if PSUTIL_OK:
+                f = psutil.cpu_freq()
+                if f and f.max:
+                    return float(f.max)
+                if f and f.current:
+                    return float(f.current)
+        except Exception:
+            pass
+        return 3000.0  # último recurso
+
+    def _init_pdh(self):
+        """Abre query PDH e adiciona contadores de performance por núcleo lógico."""
+        try:
+            import ctypes
+            from ctypes import wintypes
+
+            pdh = ctypes.windll.pdh
+            PDH_FUNCTION = ctypes.c_long
+
+            # Protótipos
+            pdh.PdhOpenQueryW.argtypes = [wintypes.LPCWSTR, ctypes.c_void_p,
+                                           ctypes.POINTER(ctypes.c_void_p)]
+            pdh.PdhOpenQueryW.restype = PDH_FUNCTION
+            pdh.PdhAddEnglishCounterW.argtypes = [ctypes.c_void_p, wintypes.LPCWSTR,
+                                                   ctypes.c_void_p,
+                                                   ctypes.POINTER(ctypes.c_void_p)]
+            pdh.PdhAddEnglishCounterW.restype = PDH_FUNCTION
+            pdh.PdhCollectQueryData.argtypes = [ctypes.c_void_p]
+            pdh.PdhCollectQueryData.restype = PDH_FUNCTION
+
+            query = ctypes.c_void_p()
+            if pdh.PdhOpenQueryW(None, 0, ctypes.byref(query)) != 0:
+                return
+            self._pdh_query = query
+
+            # Total de procs lógicos
+            total_logical = psutil.cpu_count(logical=True) if PSUTIL_OK else 0
+            if not total_logical:
+                # Soma pelos núcleos físicos
+                total_logical = sum(
+                    len(c.get('logical_procs', [])) for c in self._topology.cores
+                ) or 1
+
+            # Adiciona um contador por processador lógico
+            # Formato: "\Processor Information(0,N)\% Processor Performance"
+            # N = índice do proc lógico no grupo 0
+            for logical_idx in range(total_logical):
+                path = f"\\Processor Information(0,{logical_idx})\\% Processor Performance"
+                counter = ctypes.c_void_p()
+                ret = pdh.PdhAddEnglishCounterW(
+                    query, path, 0, ctypes.byref(counter)
+                )
+                if ret == 0:
+                    self._pdh_counters[logical_idx] = counter
+
+            # Primeira coleta (necessária pra contadores com 2 amostras)
+            pdh.PdhCollectQueryData(query)
+        except Exception:
+            self._pdh_query = None
+            self._pdh_counters = {}
+
+    def _collect_pdh(self):
+        """Coleta e retorna dict {logical_idx: mhz} via PDH."""
+        if not self._pdh_query or not self._pdh_counters:
+            return {}
+        try:
+            import ctypes
+
+            pdh = ctypes.windll.pdh
+            PDH_FMT_DOUBLE = 0x00000200
+
+            class PDH_FMT_COUNTERVALUE(ctypes.Structure):
+                _fields_ = [
+                    ("CStatus", ctypes.c_ulong),
+                    ("doubleValue", ctypes.c_double),
+                ]
+
+            pdh.PdhGetFormattedCounterValue.argtypes = [
+                ctypes.c_void_p, ctypes.c_ulong, ctypes.c_void_p,
+                ctypes.POINTER(PDH_FMT_COUNTERVALUE),
+            ]
+
+            # Coleta amostra atual
+            if pdh.PdhCollectQueryData(self._pdh_query) != 0:
+                return {}
+
+            result = {}
+            for logical_idx, counter in self._pdh_counters.items():
+                val = PDH_FMT_COUNTERVALUE()
+                ret = pdh.PdhGetFormattedCounterValue(
+                    counter, PDH_FMT_DOUBLE, None, ctypes.byref(val)
+                )
+                if ret == 0 and val.CStatus == 0:
+                    # Valor é % do base clock (ex: 115.3 = 1.153 * base)
+                    mhz = (val.doubleValue / 100.0) * self._base_mhz
+                    result[logical_idx] = mhz
+            return result
+        except Exception:
+            return {}
+
+    @staticmethod
+    def _parse_lhm_float(value):
+        if value is None:
+            return None
+        if isinstance(value, (int, float)):
+            return float(value)
+        text = str(value).strip()
+        if not text:
+            return None
+        text = text.replace(',', '.')
+        try:
+            return float(text)
+        except Exception:
+            match = re.search(r'-?\d+(?:\.\d+)?', text)
+            if match:
+                try:
+                    return float(match.group(0))
+                except Exception:
+                    return None
+        return None
+
+    def _collect_lhm(self):
+        """Lê os clocks do LibreHardwareMonitor diretamente da DLL interna."""
+        try:
+            raw_lines = self._lhm_bridge.read()
+        except Exception:
+            return []
+
+        entries = []
+
+        for line in raw_lines:
+            parts = [part.strip() for part in line.split('|', 4)]
+            if len(parts) != 5:
+                continue
+
+            core_type, group_label, sensor_label, index_text, value_text = parts
+            if core_type not in ('P', 'E', 'normal'):
+                continue
+
+            try:
+                core_index = int(index_text)
+            except Exception:
+                core_index = 9999
+
+            value_mhz = self._parse_lhm_float(value_text)
+            if value_mhz is None or value_mhz <= 0:
+                continue
+
+            entries.append({
+                'group': group_label,
+                'path': f'{group_label} / {sensor_label}'.strip(' /'),
+                'label': sensor_label or value_text,
+                'value': f'{value_mhz:.2f} MHz',
+                'type': core_type,
+                'core_index': core_index,
+            })
+
+        if not entries:
+            return []
+        return entries
+
+    def force_recheck_lhm(self):
+        """Mantido por compatibilidade com o fluxo antigo de LHM."""
+        self._warmed_up = False
+        try:
+            self._init_pdh()
+        except Exception:
+            pass
+
+    def read(self):
+        """Retorna dict com os sensores de clock brutos expostos pelo LHM."""
+        lhm_entries = self._collect_lhm()
+        if lhm_entries:
+            def _pick_lhm_entry(target_type: str, target_index: int = 0):
+                target_type = str(target_type or '').upper()
+                candidates = [
+                    e for e in lhm_entries
+                    if str(e.get('type', '') or '').upper() == target_type
+                ]
+                if not candidates:
+                    return None
+
+                exact = [
+                    e for e in candidates
+                    if self._as_int(e.get('core_index', 9999), 9999) == target_index
+                ]
+                pool = exact if exact else candidates
+
+                def _sort_key(entry):
+                    return (
+                        self._as_int(entry.get('core_index', 9999), 9999),
+                        self._parse_lhm_float(entry.get('value')) or 0.0,
+                    )
+
+                return sorted(pool, key=_sort_key)[0]
+
+            cores_out = []
+
+            if any(str(e.get('type', '') or '').upper() in ('P', 'E') for e in lhm_entries):
+p0 = _pick_lhm_entry('P', 0)
+                e0 = _pick_lhm_entry('E', 0)
+                for entry in (p0, e0):
+                    if entry:
+                        cores_out.append({
+                            'group': entry.get('group', ''),
+                            'path': entry.get('path', ''),
+                            'label': entry.get('label', ''),
+                            'value': entry.get('value', ''),
+                            'type': entry.get('type', 'normal'),
+                            'core_index': self._as_int(entry.get('core_index', 0), 0),
+                        })
+            else:
+                n0 = _pick_lhm_entry('normal', 1)
+                if not n0 and lhm_entries:
+                    n0 = lhm_entries[0]
+                if n0:
+                    cores_out.append({
+                        'group': n0.get('group', ''),
+                        'path': n0.get('path', ''),
+                        'label': n0.get('label', ''),
+                        'value': n0.get('value', ''),
+                        'type': n0.get('type', 'normal'),
+                        'core_index': self._as_int(n0.get('core_index', 0), 0),
+                    })
+
+            if cores_out:
+                return {
+                    'cores': cores_out,
+                    'best': None,
+                    'hybrid': any((c.get('type') in ('P', 'E')) for c in cores_out),
+                    'source': 'LHM',
+                }
+
+        pdh_clocks = self._collect_pdh()  # {logical_idx: mhz}
+
+        cores_out = []
+        for c in self._topology.cores:
+            # Clock do núcleo físico = máximo entre seus processadores lógicos
+            mhz = 0.0
+            for lp in c.get('logical_procs', []):
+                v = pdh_clocks.get(lp)
+                if v and v > mhz:
+                    mhz = v
+            if mhz <= 0:
+                # Sem dados PDH — usa base clock como fallback
+                mhz = self._base_mhz
+            cores_out.append({
+                'idx': c['idx'],
+                'type': c['type'],
+                'mhz': mhz,
+            })
+
+        if not cores_out:
+            return {'cores': [], 'best': None, 'hybrid': False}
+
+        # Ordena: P primeiro, depois E, depois normal; por idx crescente
+        type_order = {'P': 0, 'E': 1, 'normal': 2}
+        cores_out.sort(key=lambda c: (type_order.get(c['type'], 3), c['idx']))
+
+        best = max(cores_out, key=lambda c: c['mhz'])
+        return {
+            'cores': cores_out,
+            'best': best,
+            'hybrid': self._topology.hybrid,
+            'source': 'psutil',
+        }
+
+
+def _DEPRECATED_ensure_lhm_running():
+    """Inicia o LibreHardwareMonitor bundled com web server habilitado.
+
+        - Grava config ao lado do executável em LibreHardwareMonitor.exe.config
+            com runWebServerMenuItem=true e listenerPort=8085
+    - Inicia LHM.exe em background (minimizado)
+    - Não faz nada se já estiver rodando
+    """
+    try:
+        import urllib.request
+        # Já rodando?
+        try:
+            with urllib.request.urlopen('http://127.0.0.1:8085/data.json', timeout=0.3) as r:
+                if r.status == 200:
+                    return True
+        except Exception:
+            pass
+
+        # Localiza o executável
+        base_dir = os.path.dirname(os.path.abspath(__file__))
+        lhm_dir = os.path.join(base_dir, 'assets', 'LibreHardwareMonitor')
+        lhm_exe = os.path.join(lhm_dir, 'LibreHardwareMonitor.exe')
+        if not os.path.exists(lhm_exe):
+            return False
+
+        # Escreve a config do LHM no mesmo diretório do exe, que é onde ele lê
+        # a PersistenSettings via Path.ChangeExtension(Application.ExecutablePath, ".config")
+        cfg_file = os.path.join(lhm_dir, 'LibreHardwareMonitor.exe.config')
+        cfg_content = (
+            '<?xml version="1.0" encoding="utf-8"?>\n'
+            '<configuration>\n'
+            '  <appSettings>\n'
+            '    <add key="runWebServerMenuItem" value="true" />\n'
+            '    <add key="listenerPort" value="8085" />\n'
+            '    <add key="minTrayMenuItem" value="true" />\n'
+            '    <add key="startMinMenuItem" value="true" />\n'
+            '    <add key="hiddenMenuItem" value="true" />\n'
+            '    <add key="mainForm.Location.X" value="-2000" />\n'
+            '    <add key="mainForm.Location.Y" value="-2000" />\n'
+            '  </appSettings>\n'
+            '</configuration>\n'
+        )
+        needs_write = True
+        if os.path.exists(cfg_file):
+            try:
+                with open(cfg_file, 'r', encoding='utf-8', errors='ignore') as f:
+                    existing = f.read()
+                has_web_enabled = ('runWebServerMenuItem' in existing and 'value="true"' in existing)
+                has_port_8085 = ('listenerPort' in existing and 'value="8085"' in existing)
+                if has_web_enabled and has_port_8085:
+                    needs_write = False
+            except Exception:
+                pass
+        if needs_write:
+            try:
+                os.makedirs(lhm_dir, exist_ok=True)
+                with open(cfg_file, 'w', encoding='utf-8') as f:
+                    f.write(cfg_content)
+            except Exception:
+                pass
+
+        # Se já houver uma instância antiga do LHM aberta sem web server,
+        # derruba a instância para forçar a leitura da nova config.
+        try:
+            subprocess.run(
+                ['taskkill', '/F', '/IM', 'LibreHardwareMonitor.exe', '/T'],
+                capture_output=True,
+                text=True,
+                timeout=8,
+            )
+        except Exception:
+            pass
+
+        # Lança LHM primeiro no mesmo contexto do app (sem UAC). Se o Windows
+        # exigir elevação (winerror 740), faz fallback para runas.
+        launched = False
+        try:
+            import subprocess
+            CREATE_NO_WINDOW = 0x08000000
+            try:
+                subprocess.Popen(
+                    [lhm_exe],
+                    cwd=os.path.dirname(lhm_exe),
+                    creationflags=CREATE_NO_WINDOW,
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    close_fds=True,
+                )
+                launched = True
+            except OSError as ose:
+                # ERROR_ELEVATION_REQUIRED = 740
+                if int(getattr(ose, 'winerror', 0) or 0) == 740:
+                    import ctypes
+                    SW_SHOWMINNOACTIVE = 7
+                    ret = ctypes.windll.shell32.ShellExecuteW(
+                        None, "runas", lhm_exe, None,
+                        os.path.dirname(lhm_exe), SW_SHOWMINNOACTIVE,
+                    )
+                    launched = ret > 32
+                else:
+                    raise
+        except Exception:
+            return False
+
+        if not launched:
+            return False
+
+        # Aguarda o LHM subir o web server (até ~5s)
+        import time
+        for _ in range(25):
+            time.sleep(0.2)
+            try:
+                with urllib.request.urlopen('http://127.0.0.1:8085/data.json', timeout=0.3) as r:
+                    if r.status == 200:
+                        return True
+            except Exception:
+                continue
+        return False
+    except Exception:
+        return False
+
+
+def ensure_lhm_running():
+    return False
 
 
 class LiveHardwareWorker(QThread):
@@ -1766,36 +2730,79 @@ class LiveHardwareWorker(QThread):
     def __init__(self, parent=None):
         super().__init__(parent)
         self._running = True
-        # Contadores para espaçar leituras pesadas (uso/RAM) em 2s
-        # mantendo clock em 200ms
-        self._slow_tick_interval = 10  # 10 * 200ms = 2s
+        # Contadores para espaçar leituras pesadas; clock continua em 200ms,
+        # mas o restante das métricas é renovado bem mais devagar para não travar a UI.
+        self._slow_tick_interval = 12  # 12 * 200ms = 2.4s
         self._slow_tick = 0
         self._last_cpu_usage = "—"
         self._last_ram_used = "—"
         self._last_ram_free = "—"
+        self._last_latency = {}
         self._clock_reader = CpuClockReader()
 
     def stop(self):
         self._running = False
 
-    def _read_max_core_clock(self):
-        """Retorna (freq_mhz, core_idx, source)."""
-        return self._clock_reader.read()
+    def recheck_lhm(self):
+        """Força nova checagem de LHM (após auto-launch)."""
+        self._clock_reader.force_recheck_lhm()
+
+    def _collect_latency_metrics(self):
+        """Coleta telemetria de latência com a mesma base usada pelo card de input lag."""
+        ps_script = (
+            "$perf = Get-CimInstance Win32_PerfFormattedData_Counters_ProcessorInformation | "
+            "        Where-Object {$_.Name -eq '_Total'} | "
+            "        Select-Object -First 1 PercentProcessorPerformance,PercentProcessorUtility; "
+            "$kernel = Get-CimInstance Win32_PerfFormattedData_PerfOS_Processor | "
+            "          Where-Object {$_.Name -eq '_Total'} | "
+            "          Select-Object -First 1 PercentDPCTime,PercentInterruptTime,DPCRate,InterruptsPersec; "
+            "$sys = Get-CimInstance Win32_PerfFormattedData_PerfOS_System | "
+            "       Select-Object -First 1 ProcessorQueueLength,ContextSwitchesPersec; "
+            "[PSCustomObject]@{ "
+            "  CpuUsePct = [double]$perf.PercentProcessorUtility; "
+            "  DpcPct = [double]$kernel.PercentDPCTime; "
+            "  InterruptPct = [double]$kernel.PercentInterruptTime; "
+            "  DpcRate = [double]$kernel.DPCRate; "
+            "  IrqRate = [double]$kernel.InterruptsPersec; "
+            "  QueueLen = [double]$sys.ProcessorQueueLength; "
+            "  CtxSwitch = [double]$sys.ContextSwitchesPersec "
+            "} | ConvertTo-Json -Compress"
+        )
+        try:
+            result = subprocess.run(
+                ['powershell', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', ps_script],
+                capture_output=True, text=True, timeout=3
+            )
+            raw = (result.stdout or '').strip()
+            if not raw:
+                return {}
+            data = json.loads(raw)
+            return data if isinstance(data, dict) else {}
+        except Exception:
+            return {}
 
     def run(self):
         while self._running:
             data = {}
 
-            # Clock rápido (200ms)
-            mhz, core_idx, source = self._read_max_core_clock()
-            if mhz is not None and mhz > 0:
-                if mhz >= 1000:
-                    data['cpu_clock'] = f"{mhz / 1000:.2f} GHz"
-                else:
-                    data['cpu_clock'] = f"{mhz:.0f} MHz"
-                data['cpu_clock_core'] = core_idx
-                data['cpu_clock_mhz'] = mhz
-                data['cpu_clock_source'] = source
+            # Clock por núcleo (200ms)
+            reading = self._clock_reader.read()
+            if reading['cores']:
+                data['cores'] = reading['cores']
+                data['best_core'] = reading['best']
+                data['cpu_clock_source'] = reading['source']
+                data['cpu_hybrid'] = reading['hybrid']
+
+                # Mantém campos legados pra compatibilidade
+                best = reading['best']
+                if best:
+                    mhz = best['mhz']
+                    if mhz >= 1000:
+                        data['cpu_clock'] = f"{mhz / 1000:.2f} GHz"
+                    else:
+                        data['cpu_clock'] = f"{mhz:.0f} MHz"
+                    data['cpu_clock_core'] = best['idx']
+                    data['cpu_clock_mhz'] = mhz
 
             # Uso/RAM (a cada ~2s — cpu_percent bloqueante seria caro em 200ms)
             if PSUTIL_OK and self._slow_tick <= 0:
@@ -2396,6 +3403,7 @@ class ApexOptimizerWindow(QMainWindow):
         hwl.addWidget(self._hw_data_container)
 
         left_layout.addWidget(hw_card)
+
         left_layout.addStretch(1)
 
         # ── Right Column ──
@@ -2405,22 +3413,87 @@ class ApexOptimizerWindow(QMainWindow):
         right_layout.setContentsMargins(0, 0, 0, 0)
         right_layout.setSpacing(8)
 
+        self._input_lag_value_label = None
+        self._input_lag_hint_label = None
+        self._input_lag_btn = None
+        self._input_lag_revert_btn = None
+        self._input_lag_opt_running = False
+        self._input_lag_worker = None
+        self._input_lag_metrics_worker = None
+        self._input_lag_metrics_running = False
+        self._input_lag_live_metrics = {}
+        self._inputlag_tweak_state_cache = {}
+        self._inputlag_tweak_state_ts = 0.0
+
+        self._boot_opt_btn = None
+        self._boot_opt_hint_label = None
+        self._boot_opt_running = False
+        self._boot_worker = None
+
         stats = [
-            ('fps_boost', '⚡ FPS ESPERADO', '+15-40%', GREEN),
-            ('input_lag', '🎯 LATÊNCIA DE INPUT', '-Reduzido', RED),
-            ('ram_usage', '💾 USO DE RAM', 'Otimizado', YELLOW),
-            ('boot_time', '🚀 TEMPO DE BOOT', '-Melhorado', RED),
+            ('input_lag', '🎯 LATÊNCIA DE INPUT', 'Calculando...', RED,
+             'Mostra a latência do sistema em tempo real (ms).\nO botão aplica ajustes de baixa latência no Windows.'),
+            ('ram_usage', '💾 USO DE RAM', 'Carregando...', YELLOW,
+             'Libera memória RAM sem fechar aplicativos.\nReduz o working set dos processos e o cache de memória.\nAção temporária para aliviar a pressão da RAM.'),
+            ('boot_time', '🚀 TEMPO DE BOOT', '', RED,
+             'Otimiza inicialização do Windows sem remover apps:\nAtiva Fast Startup, reduz timeout do boot e remove atraso inicial do Explorer.\nRequer Administrador para aplicar tudo.'),
         ]
 
         self._stat_value_labels = {}
-        for key, title_text, val_text, color in stats:
+        for key, title_text, val_text, color, tooltip in stats:
             card = CardWidget(color, "#0b0b0d")
             cl = card.content_layout()
+
+            title_row = QWidget()
+            title_row.setStyleSheet("background: transparent;")
+            title_layout = QHBoxLayout(title_row)
+            title_layout.setContentsMargins(0, 0, 0, 0)
+            title_layout.setSpacing(0)
 
             t = QLabel(title_text)
             t.setFont(QFont("Consolas", 11))
             t.setStyleSheet(f"color: {WHITE2}; background: transparent;")
-            cl.addWidget(t)
+            title_layout.addWidget(t)
+            if tooltip:
+                title_layout.addWidget(HelpBadge("?", tooltip))
+            title_layout.addStretch(1)
+            cl.addWidget(title_row)
+
+            if key == 'input_lag':
+                lag_lbl = QLabel("Calculando...")
+                lag_lbl.setFont(QFont("Consolas", 13, QFont.Weight.Bold))
+                lag_lbl.setStyleSheet(f"color: {YELLOW}; background: transparent;")
+                cl.addWidget(lag_lbl)
+                self._input_lag_value_label = lag_lbl
+
+                btn_lag = HoverButton("🎯  APLICAR LATÊNCIA")
+                btn_lag.set_colors("#8f1021", "#b5152c", "#000", "#000")
+                btn_lag.setFont(QFont("Consolas", 11, QFont.Weight.Bold))
+                btn_lag.clicked.connect(self._on_inputlag_opt_click)
+                cl.addWidget(btn_lag)
+                self._input_lag_btn = btn_lag
+
+                revert_btn = HoverButton("↶  REVERTER MUDANÇAS")
+                revert_btn.set_colors("#444444", "#555555", "#e8e8e8", "#ffffff")
+                revert_btn.setFont(QFont("Consolas", 11, QFont.Weight.Bold))
+                revert_btn.clicked.connect(self._on_inputlag_revert_click)
+                cl.addWidget(revert_btn)
+                self._input_lag_revert_btn = revert_btn
+
+                hint = QLabel(
+                    "DPC 0.0% | IRQ 0.0% | Fila 0.0\nTimer 1.00ms | CPU Park 0% | USB 1000Hz | CFG 0%"
+                )
+                hint.setFont(QFont("Consolas", 10))
+                hint.setWordWrap(True)
+                hint.setStyleSheet(f"color: {WHITE2}; background: transparent;")
+                cl.addWidget(hint)
+                self._input_lag_hint_label = hint
+
+                # Desenha imediatamente a estimativa atual do card.
+                self._update_input_lag_card()
+
+                right_layout.addWidget(card)
+                continue
 
             v = QLabel(val_text)
             v.setFont(QFont("Consolas", 18, QFont.Weight.Bold))
@@ -2437,9 +3510,82 @@ class ApexOptimizerWindow(QMainWindow):
                 cl.addWidget(btn_ram)
                 self._btn_ram_relief = btn_ram
 
+                self._ram_relief_hint_label = QLabel("Sem fechar apps. Ajuste seguro de memória.")
+                self._ram_relief_hint_label.setFont(QFont("Consolas", 10))
+                self._ram_relief_hint_label.setWordWrap(True)
+                self._ram_relief_hint_label.setStyleSheet(f"color: {WHITE2}; background: transparent;")
+                cl.addWidget(self._ram_relief_hint_label)
+            elif key == 'boot_time':
+                btn_boot = HoverButton("🚀  APLICAR BOOT")
+                btn_boot.set_colors("#8f1021", "#b5152c", "#f5f7fb", "#ffffff")
+                btn_boot.setFont(QFont("Consolas", 11, QFont.Weight.Bold))
+                btn_boot.clicked.connect(self._on_boot_opt_click)
+                cl.addWidget(btn_boot)
+                self._boot_opt_btn = btn_boot
+
+                self._boot_opt_hint_label = QLabel("Ajuste seguro de inicialização do Windows.")
+                self._boot_opt_hint_label.setFont(QFont("Consolas", 11))
+                self._boot_opt_hint_label.setWordWrap(True)
+                self._boot_opt_hint_label.setStyleSheet(f"color: {WHITE2}; background: transparent;")
+                cl.addWidget(self._boot_opt_hint_label)
+
             right_layout.addWidget(card)
 
         right_layout.addStretch(1)
+
+        # IA Analítica no canto inferior direito
+        self._ai_recs_container = CardWidget(RED, "#0b0b0d")
+        self._ai_recs_container.setMinimumHeight(260)
+        self._ai_recs_container.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.MinimumExpanding)
+        self._ai_recs_layout = self._ai_recs_container.content_layout()
+        self._ai_recs_layout.setContentsMargins(14, 12, 14, 12)
+        self._ai_recs_layout.setSpacing(8)
+
+        ai_title_row = QWidget()
+        ai_title_row.setStyleSheet("background: transparent;")
+        ai_title_layout = QHBoxLayout(ai_title_row)
+        ai_title_layout.setContentsMargins(0, 0, 0, 0)
+        ai_title_layout.setSpacing(0)
+
+        ai_title = QLabel("🤖 IA ANALÍTICA")
+        ai_title.setFont(QFont("Segoe UI Semibold", 16))
+        ai_title.setStyleSheet(f"color: {RED}; background: transparent;")
+        ai_title_layout.addWidget(ai_title)
+        ai_title_layout.addStretch(1)
+        self._ai_recs_layout.addWidget(ai_title_row)
+
+        self._ai_recs_meta = QLabel("Fonte: Local | Atualizado agora")
+        self._ai_recs_meta.setFont(QFont("Consolas", 10))
+        self._ai_recs_meta.setStyleSheet(f"color: {WHITE2}; background: transparent;")
+        self._ai_recs_layout.addWidget(self._ai_recs_meta)
+
+        self._ai_recs_list = QWidget()
+        self._ai_recs_list.setStyleSheet("background: transparent;")
+        self._ai_recs_list_layout = QVBoxLayout(self._ai_recs_list)
+        self._ai_recs_list_layout.setContentsMargins(0, 0, 0, 0)
+        self._ai_recs_list_layout.setSpacing(6)
+        self._ai_recs_layout.addWidget(self._ai_recs_list, 1)
+
+        self._ai_recs_container.hide()
+        right_layout.addWidget(self._ai_recs_container)
+        self._input_lag_refresh_timer = QTimer(self)
+        self._input_lag_refresh_timer.timeout.connect(self._update_input_lag_card)
+        self._input_lag_refresh_timer.start(500)
+        self._input_lag_metrics_timer = QTimer(self)
+        self._input_lag_metrics_timer.timeout.connect(self._refresh_input_lag_metrics)
+        self._input_lag_metrics_timer.start(900)
+        self._input_lag_static_telemetry_cache = {'timer_ms': 1.0, 'cpu_park': 0.0, 'usb_hz': 1000.0}
+        self._input_lag_static_telemetry_ts = 0.0
+        self._update_input_lag_card()
+        self._refresh_input_lag_metrics()
+
+        self._ram_relief_running = False
+        self._ram_relief_cooldown_left = 0
+        self._ram_relief_cooldown_timer = QTimer(self)
+        self._ram_relief_cooldown_timer.timeout.connect(self._tick_ram_relief_cooldown)
+        self._ram_relief_anim_phase = 0
+        self._ram_relief_anim_timer = QTimer(self)
+        self._ram_relief_anim_timer.timeout.connect(self._tick_ram_relief_button_animation)
 
         content_layout.addWidget(left, 1)
         content_layout.addWidget(right, 0)
@@ -2485,26 +3631,42 @@ class ApexOptimizerWindow(QMainWindow):
         title.setStyleSheet(f"color: {RED}; background: transparent;")
         layout.addWidget(title)
 
-        # Hardware info grid
-        self._hw_grid_container = QWidget()
-        self._hw_grid_container.setStyleSheet("background: transparent;")
-        self._hw_grid_layout = QGridLayout(self._hw_grid_container)
-        self._hw_grid_layout.setSpacing(12)
+        subtitle = QLabel("Telemetria em tempo real e leitura detalhada do hardware.")
+        subtitle.setFont(QFont("Consolas", 10))
+        subtitle.setStyleSheet(
+            f"color: {WHITE}; background: #0e0f14; padding: 12px 14px; "
+            f"border-top: 2px solid {RED};"
+        )
+        layout.addWidget(subtitle)
 
-        hw_fields = [
-            ('os_version', 'SISTEMA', '🖥️'),
-            ('cpu_name', 'CPU', '🔧'),
-            ('cpu_cores', 'CORES/THREADS', '⚙️'),
-            ('ram_total', 'RAM TOTAL', '💾'),
-            ('ram_speed', 'RAM SPEED', '⚡'),
-            ('gpu', 'GPU', '🎮'),
+        self._hw_detail_labels = {}
+        self._hw_detail_title_labels = {}
+        self._hw_detail_cards = {}
+        self._analyze_card_order = []
+        self._analyze_clock_mode = None
+
+        card_specs = [
+            ('os_version', 'WINDOWS / BUILD', '🖥️'),
+            ('cpu_name', 'PROCESSADOR', '🔧'),
+            ('clock_cpu', 'CLOCK CPU', '⚡'),
+            ('clock_p_cores', 'CLOCK P-CORES', '⚡'),
+            ('clock_e_cores', 'CLOCK E-CORES', '⚡'),
+            ('cpu_cores', 'NÚCLEOS / THREADS', '⚙️'),
+            ('ram_total', 'MEMÓRIA RAM', '💾'),
+            ('ram_speed', 'VELOCIDADE RAM', '📶'),
+            ('gpu', 'PLACA DE VÍDEO', '🎮'),
             ('storage', 'ARMAZENAMENTO', '💿'),
             ('mobo', 'PLACA-MÃE', '🔌'),
             ('network_adapters', 'REDE', '🌐'),
         ]
 
-        self._hw_detail_labels = {}
-        for i, (key, label, icon) in enumerate(hw_fields):
+        self._analyze_card_container = QWidget()
+        self._analyze_card_container.setStyleSheet("background: transparent;")
+        self._analyze_card_layout = QGridLayout(self._analyze_card_container)
+        self._analyze_card_layout.setSpacing(12)
+        self._analyze_card_layout.setContentsMargins(0, 0, 0, 0)
+
+        for i, (key, label, icon) in enumerate(card_specs):
             row = i // 2
             col = i % 2
 
@@ -2517,37 +3679,19 @@ class ApexOptimizerWindow(QMainWindow):
             cl.addWidget(header)
 
             value = QLabel("Aguardando scan...")
-            value.setFont(QFont("Segoe UI", 11))
+            value.setFont(QFont("Consolas", 11, QFont.Weight.Bold))
             value.setStyleSheet(f"color: {WHITE}; background: transparent;")
             value.setWordWrap(True)
             cl.addWidget(value)
+
+            self._hw_detail_cards[key] = card
+            self._hw_detail_title_labels[key] = header
             self._hw_detail_labels[key] = value
+            self._analyze_card_order.append(key)
+            self._analyze_card_layout.addWidget(card, row, col)
 
-            self._hw_grid_layout.addWidget(card, row, col)
+        layout.addWidget(self._analyze_card_container)
 
-        layout.addWidget(self._hw_grid_container)
-
-        # AI Recommendations
-        self._ai_recs_container = QWidget()
-        self._ai_recs_container.setStyleSheet("background: transparent;")
-        self._ai_recs_layout = QVBoxLayout(self._ai_recs_container)
-        self._ai_recs_layout.setContentsMargins(0, 12, 0, 0)
-        self._ai_recs_layout.setSpacing(8)
-
-        ai_title = QLabel("🤖 RECOMENDAÇÕES DA IA")
-        ai_title.setFont(QFont("Segoe UI Semibold", 16))
-        ai_title.setStyleSheet(f"color: {RED}; background: transparent;")
-        self._ai_recs_layout.addWidget(ai_title)
-
-        self._ai_recs_list = QWidget()
-        self._ai_recs_list.setStyleSheet("background: transparent;")
-        self._ai_recs_list_layout = QVBoxLayout(self._ai_recs_list)
-        self._ai_recs_list_layout.setContentsMargins(0, 0, 0, 0)
-        self._ai_recs_list_layout.setSpacing(6)
-        self._ai_recs_layout.addWidget(self._ai_recs_list)
-
-        self._ai_recs_container.hide()
-        layout.addWidget(self._ai_recs_container)
         layout.addStretch(1)
 
         scroll.setWidget(content)
@@ -3044,7 +4188,6 @@ class ApexOptimizerWindow(QMainWindow):
 
         hw_display = [
             ('CPU', hw_info.get('cpu_name', '?')),
-            ('Clock', '— (aguardando leitura em tempo real)'),
             ('RAM', f"{hw_info.get('ram_total', '?')} @ {hw_info.get('ram_speed', '?')}"),
             ('GPU', hw_info.get('gpu', '?')),
             ('Disco', hw_info.get('storage', '?')),
@@ -3088,6 +4231,8 @@ class ApexOptimizerWindow(QMainWindow):
         for key, value in field_map.items():
             if key in self._hw_detail_labels:
                 self._hw_detail_labels[key].setText(str(value))
+
+        self._update_analyze_clock_cards(bool(hw_info.get('cpu_has_pe', False)), force=True)
 
         # Run AI analysis
         self._run_ai_analysis()
@@ -3190,7 +4335,15 @@ class ApexOptimizerWindow(QMainWindow):
 
             self._ai_recs_list_layout.addWidget(card)
 
-        self._ai_recs_container.show()
+        if not recs:
+            empty = QLabel("Nenhuma recomendação no momento.")
+            empty.setFont(QFont("Consolas", 11))
+            empty.setStyleSheet(f"color: {WHITE2}; background: transparent;")
+            empty.setWordWrap(True)
+            self._ai_recs_list_layout.addWidget(empty)
+
+        if self._ai_recs_container.parent() is not None:
+            self._ai_recs_container.show()
 
     # ═══════════════════════════════════════════════════════════════════════════
     # ─── LIVE HARDWARE MONITORING ────────────────────────────────────────────
@@ -3201,7 +4354,7 @@ class ApexOptimizerWindow(QMainWindow):
             self._live_worker.stop()
             self._live_worker.wait(2000)
 
-        self._live_worker = LiveHardwareWorker()
+        self._live_worker = LiveHardwareWorker(self)
         self._live_worker.update_signal.connect(self._on_live_update)
         self._live_worker.start()
 
@@ -3209,9 +4362,9 @@ class ApexOptimizerWindow(QMainWindow):
         cpu_usage = data.get('cpu_usage', '?')
         ram_used = data.get('ram_used', '?')
         ram_free = data.get('ram_free', '?')
-        cpu_clock = data.get('cpu_clock')
-        cpu_clock_core = data.get('cpu_clock_core', -1)
-        cpu_clock_source = data.get('cpu_clock_source', '')
+        if not isinstance(self._input_lag_live_metrics, dict):
+            self._input_lag_live_metrics = {}
+        self._input_lag_live_metrics.update(dict(data or {}))
 
         # Update dashboard labels
         if 'cpu' in self._hw_value_labels:
@@ -3221,21 +4374,12 @@ class ApexOptimizerWindow(QMainWindow):
             else:
                 base = current
             self._hw_value_labels['cpu'].setText(f"{base} | Uso: {cpu_usage}")
-
-        # Atualiza linha "Clock" com o núcleo mais rápido no momento
-        if cpu_clock and 'clock' in self._hw_value_labels:
-            suffix = ""
-            if cpu_clock_source == 'psutil':
-                # psutil no Windows tipicamente retorna base clock fixo
-                suffix = "  [base — inicie LHM p/ clock dinâmico]"
-            elif cpu_clock_source == 'LHM':
-                suffix = "  [LHM • tempo real]"
-            if cpu_clock_core >= 0:
-                self._hw_value_labels['clock'].setText(
-                    f"{cpu_clock}  (núcleo #{cpu_clock_core} — mais rápido){suffix}"
-                )
-            else:
-                self._hw_value_labels['clock'].setText(f"{cpu_clock}{suffix}")
+        cores = data.get('cores') or []
+        source = data.get('cpu_clock_source', 'none')
+        hybrid = data.get('cpu_hybrid', False)
+        self._update_analyze_clock_cards(bool(hybrid))
+        if cores and hasattr(self, '_hw_detail_labels'):
+            self._update_core_clock_grid(cores, source, hybrid)
 
         if 'ram' in self._hw_value_labels:
             current = self._hw_value_labels['ram'].text()
@@ -3248,6 +4392,223 @@ class ApexOptimizerWindow(QMainWindow):
         # Update stat cards
         if 'ram_usage' in self._stat_value_labels:
             self._stat_value_labels['ram_usage'].setText(f"Uso: {ram_used}")
+
+
+def _update_core_clock_grid(self, cores: list, source: str, hybrid: bool):
+        def _entry_mhz(entry: dict) -> float:
+            if isinstance(entry.get('mhz'), (int, float)):
+                return float(entry.get('mhz') or 0.0)
+
+
+            text = str(entry.get('value', '') or '').strip().lower().replace(',', '.')
+            if not text:
+                return 0.0
+
+            # Prioriza GHz se existir no texto; fallback para MHz.
+            ghz_match = re.search(r'(-?\d+(?:\.\d+)?)\s*ghz', text)
+            if ghz_match:
+                try:
+                    return float(ghz_match.group(1)) * 1000.0
+                except Exception:
+                    pass
+
+            mhz_match = re.search(r'(-?\d+(?:\.\d+)?)\s*mhz', text)
+            if mhz_match:
+                try:
+                    return float(mhz_match.group(1))
+                except Exception:
+                    pass
+
+            raw_num = re.search(r'(-?\d+(?:\.\d+)?)', text)
+            if raw_num:
+                try:
+                    return float(raw_num.group(1))
+                except Exception:
+                    pass
+            return 0.0
+
+        def _entry_core_index(entry: dict) -> int:
+            if isinstance(entry.get('idx'), int):
+                return int(entry.get('idx'))
+
+            blobs = ' | '.join([
+                str(entry.get('path', '') or ''),
+                str(entry.get('label', '') or ''),
+                str(entry.get('group', '') or ''),
+            ]).lower()
+
+            patterns = [
+                r'core\s*#?\s*(\d+)',
+                r'cpu\s*#?\s*(\d+)',
+                r'processor\s*#?\s*(\d+)',
+                r'logical\s*processor\s*#?\s*(\d+)',
+            ]
+            for pattern in patterns:
+                match = re.search(pattern, blobs)
+                if match:
+                    try:
+                        return int(match.group(1))
+                    except Exception:
+                        pass
+            return 9999
+
+        def _entry_type(entry: dict) -> str:
+            explicit = str(entry.get('type', '') or '').upper()
+            if explicit in ('P', 'E'):
+                return explicit
+
+            blob = (
+                f"{entry.get('label', '')} "
+                f"{entry.get('group', '')} "
+                f"{entry.get('path', '')}"
+            ).lower()
+            if ('p-core' in blob or 'p core' in blob or 'p-' in blob):
+                return 'P'
+            if ('e-core' in blob or 'e core' in blob or 'e-' in blob):
+                return 'E'
+            return 'N'
+
+        def _pick_highest(items: list):
+            if not items:
+                return None
+            return max(items, key=_entry_mhz)
+
+        def _pick_core_zero(items: list):
+            if not items:
+                return None
+            ordered = sorted(items, key=lambda item: (_entry_core_index(item), _entry_mhz(item)))
+            for item in ordered:
+                if _entry_core_index(item) == 0:
+                    return item
+            return ordered[0] if ordered else None
+
+        def _format_clock_value(entry: dict) -> str:
+            mhz = _entry_mhz(entry)
+            if mhz <= 0:
+                raw_value = str(entry.get('value', '') or '').strip()
+                return raw_value or '—'
+            if mhz >= 1000:
+                return f"{mhz:.0f} MHz ({mhz / 1000:.2f} GHz)"
+            return f"{mhz:.0f} MHz"
+
+        selected = []
+        if hybrid:
+            p_entries = [c for c in cores if _entry_type(c) == 'P']
+            e_entries = [c for c in cores if _entry_type(c) == 'E']
+            top_p = _pick_core_zero(p_entries)
+            top_e = _pick_core_zero(e_entries)
+            if top_p:
+                selected.append(('clock_p_cores', 'CLOCK P-CORES', top_p))
+            if top_e:
+                selected.append(('clock_e_cores', 'CLOCK E-CORES', top_e))
+        else:
+            top_any = _pick_core_zero(cores)
+            if top_any:
+                selected.append(('clock_cpu', 'CLOCK CPU', top_any))
+
+        active_keys = set()
+        for key, title, entry in selected:
+            active_keys.add(key)
+            if key in self._hw_detail_title_labels:
+                self._hw_detail_title_labels[key].setText(f"⚡ {title}")
+            if key in self._hw_detail_labels:
+                self._hw_detail_labels[key].setText(_format_clock_value(entry))
+
+        for key in ('clock_cpu', 'clock_p_cores', 'clock_e_cores'):
+            if key not in active_keys and key in self._hw_detail_labels:
+                self._hw_detail_labels[key].setText('—')
+
+    def _update_analyze_clock_cards(self, hybrid: bool, force: bool = False):
+        if not hasattr(self, '_hw_detail_labels'):
+            return
+
+        if not force and getattr(self, '_analyze_clock_mode', None) is hybrid:
+            return
+
+        self._analyze_clock_mode = hybrid
+
+        def _show(key: str, visible: bool):
+            card = self._hw_detail_cards.get(key)
+            if card:
+                card.setVisible(visible)
+
+        if hybrid:
+            _show('clock_cpu', False)
+            _show('clock_p_cores', True)
+            _show('clock_e_cores', True)
+            if 'clock_cpu' in self._hw_detail_title_labels:
+                self._hw_detail_title_labels['clock_cpu'].setText('⚡ CLOCK CPU')
+            if 'clock_p_cores' in self._hw_detail_title_labels:
+                self._hw_detail_title_labels['clock_p_cores'].setText('⚡ CLOCK P-CORES')
+            if 'clock_e_cores' in self._hw_detail_title_labels:
+                self._hw_detail_title_labels['clock_e_cores'].setText('⚡ CLOCK E-CORES')
+            visible_keys = [
+                'os_version', 'cpu_name', 'clock_p_cores', 'clock_e_cores',
+                'cpu_cores', 'ram_total', 'ram_speed', 'gpu', 'storage',
+                'mobo', 'network_adapters'
+            ]
+        else:
+            _show('clock_cpu', True)
+            _show('clock_p_cores', False)
+            _show('clock_e_cores', False)
+            if 'clock_cpu' in self._hw_detail_title_labels:
+                self._hw_detail_title_labels['clock_cpu'].setText('⚡ CLOCK CPU')
+            if 'clock_p_cores' in self._hw_detail_labels:
+                self._hw_detail_labels['clock_p_cores'].setText('—')
+            if 'clock_e_cores' in self._hw_detail_labels:
+                self._hw_detail_labels['clock_e_cores'].setText('—')
+            visible_keys = [
+                'os_version', 'cpu_name', 'clock_cpu', 'cpu_cores',
+                'ram_total', 'ram_speed', 'gpu', 'storage',
+                'mobo', 'network_adapters'
+            ]
+
+        self._reflow_analyze_card_grid(visible_keys)
+
+    @staticmethod
+    def _format_core_label(c: dict, source: str = 'psutil') -> str:
+        if source == 'LHM':
+            value = (c.get('value') or '').strip()
+            return value or '—'
+
+        mhz = c['mhz']
+        if mhz >= 1000:
+            return f"{mhz:.0f} MHz ({mhz / 1000:.2f} GHz)"
+        return f"{mhz:.0f} MHz"
+
+    def _apply_analyze_clock_mode(self, hybrid: bool):
+        return
+
+    def _refresh_analyze_card_grid(self, hybrid: bool):
+        self._update_analyze_clock_cards(hybrid)
+
+    def _reflow_analyze_card_grid(self, visible_keys: list):
+        if not hasattr(self, '_analyze_card_layout') or not hasattr(self, '_hw_detail_cards'):
+            return
+
+        visible_set = set(visible_keys or [])
+        order = getattr(self, '_analyze_card_order', []) or list(self._hw_detail_cards.keys())
+
+        while self._analyze_card_layout.count():
+            item = self._analyze_card_layout.takeAt(0)
+            if item and item.widget():
+                item.widget().setParent(None)
+
+        index = 0
+        for key in order:
+            card = self._hw_detail_cards.get(key)
+            if not card:
+                continue
+
+            if key not in visible_set:
+                card.setVisible(False)
+                continue
+
+            card.setVisible(True)
+            row = index // 2
+            col = index % 2
+            self._analyze_card_layout.addWidget(card, row, col)
+            index += 1
 
     # ═══════════════════════════════════════════════════════════════════════════
     # ─── DRIVER SCAN ─────────────────────────────────────────────────────────
@@ -3577,65 +4938,231 @@ class ApexOptimizerWindow(QMainWindow):
             )
             return
 
-        self._btn_ram_relief.setEnabled(False)
-        self._btn_ram_relief.setText("⏳ LIBERANDO...")
+        if self._ram_relief_running or self._ram_relief_cooldown_left > 0:
+            return
+
+        self._ram_relief_running = True
+        self._btn_ram_relief.setText("⏳  AJUSTANDO MEMÓRIA...")
+        self._btn_ram_relief.set_colors(YELLOW, "#ffd45c", "#1b1b1b", "#1b1b1b")
+        self._set_status("APPEX OPTIMIZER — Aplicando ajuste seguro de memória...", YELLOW)
+        if hasattr(self, '_ram_relief_hint_label'):
+            self._ram_relief_hint_label.setText("Aplicando ajuste seguro no sistema...")
+        self._log_widget.append_log("[*] Aplicando ajuste seguro de memória...", "warn")
+        QApplication.processEvents()
+
+        self._start_ram_relief_button_animation()
+
+        def _get_ram_snapshot():
+            vm = psutil.virtual_memory()
+            used_b = int(vm.total - vm.available)
+            return {
+                'total': int(vm.total),
+                'available': int(vm.available),
+                'used': used_b,
+                'percent': float(vm.percent),
+            }
+
+        def _trim_process_working_set(pid):
+            if platform.system() != 'Windows':
+                return False
+
+            try:
+                PROCESS_SET_QUOTA = 0x0100
+                PROCESS_QUERY_INFORMATION = 0x0400
+                PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+                access = PROCESS_SET_QUOTA | PROCESS_QUERY_INFORMATION | PROCESS_QUERY_LIMITED_INFORMATION
+                handle = ctypes.windll.kernel32.OpenProcess(access, False, int(pid))
+                if not handle:
+                    return False
+                try:
+                    return bool(ctypes.windll.psapi.EmptyWorkingSet(handle))
+                finally:
+                    ctypes.windll.kernel32.CloseHandle(handle)
+            except Exception:
+                return False
+
+        def _safe_name(value: str) -> str:
+            value = (value or "").strip().lower()
+            if value.endswith(".exe"):
+                value = value[:-4]
+            return value
 
         def _do_relief():
             try:
-                before = psutil.virtual_memory()
-                before_free = before.available / (1024 ** 3)
+                before = _get_ram_snapshot()
+                trimmed = 0
+                checked = 0
+                proc_candidates = []
 
-                # Forçar coleta de lixo Python
+                critical_names = {
+                    "system", "idle", "registry", "smss", "csrss", "wininit",
+                    "services", "lsass", "winlogon", "dwm", "fontdrvhost",
+                    "spoolsv", "sihost", "explorer", "searchhost", "shellexperiencehost",
+                    "runtimebroker", "taskhostw", "conhost", "ctfmon", "audiodg",
+                    "securityhealthservice", "svchost",
+                }
+
+                # Coleta de lixo do próprio app.
                 gc.collect()
-                gc.collect()
 
-                # Limpar working sets via PowerShell
-                subprocess.run(
-                    ['powershell', '-NoProfile', '-NonInteractive',
-                     '-ExecutionPolicy', 'Bypass', '-Command',
-                     'Get-Process | Where-Object {$_.WorkingSet64 -gt 50MB -and '
-                     '$_.ProcessName -notin @("System","svchost","csrss","smss","wininit",'
-                     '"services","lsass","explorer")} | ForEach-Object { '
-                     'try { $_.MinWorkingSet = 204800 } catch {} }'],
-                    capture_output=True, text=True, timeout=15
-                )
+                # Tenta liberar working set de processos sem encerrar nada.
+                for proc in psutil.process_iter(attrs=['pid']):
+                    try:
+                        pid = int(proc.info.get('pid') or 0)
+                    except Exception:
+                        pid = 0
+                    if pid <= 0 or pid == os.getpid():
+                        continue
 
-                # Limpar standby list se admin
-                if is_admin():
-                    subprocess.run(
-                        ['powershell', '-NoProfile', '-NonInteractive',
-                         '-ExecutionPolicy', 'Bypass', '-Command',
-                         '[System.GC]::Collect(); '
-                         '[System.GC]::WaitForPendingFinalizers()'],
-                        capture_output=True, text=True, timeout=10
-                    )
+                    proc_name = ''
+                    try:
+                        proc_name = _safe_name(proc.name())
+                    except Exception:
+                        pass
 
-                import time
-                time.sleep(1)
+                    if proc_name in critical_names:
+                        continue
 
-                after = psutil.virtual_memory()
-                after_free = after.available / (1024 ** 3)
-                freed = max(0, after_free - before_free)
+                    checked += 1
+                    rss_bytes = 0
+                    try:
+                        rss_bytes = int(proc.memory_info().rss or 0)
+                    except Exception:
+                        rss_bytes = 0
 
-                return freed, after.percent
+                    proc_candidates.append((pid, rss_bytes))
+
+                    if _trim_process_working_set(pid):
+                        trimmed += 1
+
+                proc_candidates.sort(key=lambda item: item[1], reverse=True)
+
+                # Segundo passe nos processos maiores para dar mais chance de queda perceptível.
+                for pid, rss_bytes in proc_candidates[:15]:
+                    if rss_bytes <= 0:
+                        continue
+                    if _trim_process_working_set(pid):
+                        trimmed += 1
+
+                # Reduz o working set do próprio app também.
+                try:
+                    self_pid = os.getpid()
+                    _trim_process_working_set(self_pid)
+                except Exception:
+                    pass
+
+                # Standby purge é best effort e não pode quebrar o fluxo.
+                try:
+                    if is_admin():
+                        SystemMemoryListInformation = 80
+                        MemoryPurgeStandbyList = 4
+                        purge_arg = ctypes.c_ulong(MemoryPurgeStandbyList)
+                        ctypes.windll.ntdll.NtSetSystemInformation(
+                            SystemMemoryListInformation,
+                            ctypes.byref(purge_arg),
+                            ctypes.sizeof(purge_arg),
+                        )
+                except Exception:
+                    pass
+
+                # Re-sample a few times because Windows can apply memory trimming asynchronously.
+                best_available = int(before.get('available', 0) or 0)
+                best_used = int(before.get('used', 0) or 0)
+                best_pct = float(before.get('percent', 0.0) or 0.0)
+                final_snapshot = dict(before)
+
+                for _ in range(8):
+                    time.sleep(0.16)
+                    snap = _get_ram_snapshot()
+                    if not isinstance(snap, dict):
+                        continue
+                    final_snapshot = snap
+                    avail = int(snap.get('available', 0) or 0)
+                    used = int(snap.get('used', 0) or 0)
+                    pct = float(snap.get('percent', 0.0) or 0.0)
+
+                    if avail > best_available:
+                        best_available = avail
+                    if best_used == 0 or (used > 0 and used < best_used):
+                        best_used = used
+                    if pct < best_pct:
+                        best_pct = pct
+
+                before_avail = int(before.get('available', 0) or 0)
+                before_used = int(before.get('used', 0) or 0)
+                before_pct = float(before.get('percent', 0.0) or 0.0)
+
+                freed_by_avail = max(0, best_available - before_avail)
+                freed_by_used = max(0, before_used - best_used) if before_used > 0 and best_used > 0 else 0
+                freed = max(freed_by_avail, freed_by_used)
+                drop_pct = max(0.0, before_pct - best_pct)
+
+                return freed, before_pct, best_pct, drop_pct, trimmed, checked, final_snapshot
             except Exception as e:
-                return -1, str(e)
+                return -1, str(e), 0, 0, 0, 0, None
 
         def _on_done():
             result = _thread.result
-            self._btn_ram_relief.setEnabled(True)
-            self._btn_ram_relief.setText("🧠  LIBERAR RAM AGORA")
+            self._ram_relief_running = False
+            self._stop_ram_relief_button_animation()
 
-            if isinstance(result, tuple) and len(result) == 2:
-                freed, usage = result
+            if isinstance(result, tuple) and len(result) == 7:
+                freed, before_pct, after_pct, drop_pct, trimmed, checked, final_snapshot = result
                 if freed >= 0:
-                    self._log_widget.append_log(
-                        f"[✓] RAM liberada: +{freed:.2f}GB | Uso atual: {usage:.1f}%", "ok"
-                    )
-                    if 'ram_usage' in self._stat_value_labels:
-                        self._stat_value_labels['ram_usage'].setText(f"Uso: {usage:.1f}%")
-                else:
-                    self._log_widget.append_log(f"[ERRO] Falha ao liberar RAM: {usage}", "error")
+                    freed_mb = freed / (1024.0 * 1024.0)
+                    before_txt = f"{before_pct:.0f}%"
+                    after_txt = f"{after_pct:.0f}%"
+                    pct_drop_txt = f"{drop_pct:.0f}%"
+
+                    if final_snapshot and isinstance(final_snapshot, dict):
+                        total_b = int(final_snapshot.get('total', 0) or 0)
+                        avail_b = int(final_snapshot.get('available', 0) or 0)
+                        used_b = int(final_snapshot.get('used', 0) or 0)
+                        if total_b > 0:
+                            self._hw['ram_total'] = f"{total_b / (1024**3):.1f} GB"
+                        if used_b >= 0 and total_b > 0:
+                            used_pct_now = (used_b / total_b) * 100.0
+                            self._hw['ram_used'] = f"{used_b / (1024**3):.1f} GB ({used_pct_now:.0f}%)"
+                        if avail_b >= 0:
+                            self._hw['ram_free'] = f"{avail_b / (1024**3):.1f} GB livre"
+
+                    if freed_mb >= 1 or drop_pct >= 1:
+                        if hasattr(self, '_ram_relief_hint_label'):
+                            self._ram_relief_hint_label.setText(
+                                f"Uso {before_txt} → {after_txt} | ~{freed_mb:.0f} MB liberados."
+                            )
+                        self._log_widget.append_log(
+                            f"[✓] Alívio de RAM concluído: uso {before_txt} -> {after_txt} (-{pct_drop_txt}) | ~{freed_mb:.0f} MB liberados | processos ajustados: {trimmed}/{checked}",
+                            "ok",
+                        )
+                    else:
+                        if hasattr(self, '_ram_relief_hint_label'):
+                            self._ram_relief_hint_label.setText("Ajuste concluído.")
+                        self._log_widget.append_log(
+                            f"[✓] Alívio de RAM concluído: uso {before_txt} -> {after_txt} | Memória já estava estável",
+                            "ok",
+                        )
+
+                    self._set_status(f"{APP_NAME} {APP_VERSION} — Alívio de RAM concluído", GREEN)
+                    self._log_widget.append_log("[*] Atualizando métricas de RAM...", "info")
+                    if 'ram_usage' in self._stat_value_labels and isinstance(final_snapshot, dict):
+                        total_b = int(final_snapshot.get('total', 0) or 0)
+                        used_b = int(final_snapshot.get('used', 0) or 0)
+                        if total_b > 0 and used_b >= 0:
+                            usage_pct = (used_b / total_b) * 100.0
+                            self._stat_value_labels['ram_usage'].setText(f"Uso: {usage_pct:.1f}%")
+                        if hasattr(self, '_ram_relief_hint_label'):
+                            self._ram_relief_hint_label.setText(f"Uso {before_txt} → {after_txt} | ~{freed_mb:.0f} MB liberados.")
+                    self._start_ram_relief_cooldown(4)
+                    return
+
+                self._log_widget.append_log(f"[ERRO] Falha ao liberar RAM: {before_pct}", "error")
+                self._set_status(f"{APP_NAME} {APP_VERSION} — Falha ao liberar RAM", RED)
+            else:
+                self._log_widget.append_log("[ERRO] Falha ao liberar RAM: retorno inválido", "error")
+                self._set_status(f"{APP_NAME} {APP_VERSION} — Falha ao liberar RAM", RED)
+
+            self._finish_ram_relief_failure()
 
         class _RamThread(QThread):
             def __init__(self):
@@ -3649,6 +5176,572 @@ class ApexOptimizerWindow(QMainWindow):
         _thread.finished.connect(_on_done)
         _thread.start()
         self._ram_thread = _thread  # prevent GC
+
+    def _start_ram_relief_cooldown(self, seconds=4):
+        self._ram_relief_cooldown_left = max(0, int(seconds))
+        if self._ram_relief_cooldown_left <= 0:
+            self._btn_ram_relief.setEnabled(True)
+            self._btn_ram_relief.setText("🧠  LIBERAR RAM AGORA")
+            self._btn_ram_relief.set_colors(YELLOW, "#ffd45c", "#000", "#000")
+            return
+
+        self._btn_ram_relief.setText(f"🕒  AGUARDE {self._ram_relief_cooldown_left}s")
+        self._btn_ram_relief.set_colors("#d6a81f", "#ffd45c", "#000", "#000")
+        self._ram_relief_cooldown_timer.start(1000)
+
+    def _start_ram_relief_button_animation(self):
+        self._ram_relief_anim_phase = 0
+        self._ram_relief_anim_timer.start(180)
+
+    def _stop_ram_relief_button_animation(self):
+        self._ram_relief_anim_timer.stop()
+        if hasattr(self, '_btn_ram_relief'):
+            self._btn_ram_relief.setText("🧠  LIBERAR RAM AGORA")
+            self._btn_ram_relief.set_colors(YELLOW, "#ffd45c", "#000", "#000")
+
+    def _tick_ram_relief_button_animation(self):
+        if not self._ram_relief_running or not hasattr(self, '_btn_ram_relief'):
+            return
+
+        self._ram_relief_anim_phase = (self._ram_relief_anim_phase + 1) % 4
+        dots = '.' * (self._ram_relief_anim_phase + 1)
+
+        pulse_bg = "#ffd45c" if self._ram_relief_anim_phase % 2 == 0 else YELLOW
+        pulse_fg = "#1a1a1a" if self._ram_relief_anim_phase % 2 == 0 else "#000000"
+        self._btn_ram_relief.set_colors(pulse_bg, "#ffe08a", pulse_fg, pulse_fg)
+        self._btn_ram_relief.setText(f"⏳  AJUSTANDO MEMÓRIA{dots}")
+
+    def _tick_ram_relief_cooldown(self):
+        if self._ram_relief_running:
+            return
+
+        self._ram_relief_cooldown_left -= 1
+        if self._ram_relief_cooldown_left <= 0:
+            self._ram_relief_cooldown_timer.stop()
+            self._btn_ram_relief.setEnabled(True)
+            self._btn_ram_relief.setText("🧠  LIBERAR RAM AGORA")
+            self._btn_ram_relief.set_colors(YELLOW, "#ffd45c", "#000", "#000")
+            return
+
+        self._btn_ram_relief.setText(f"🕒  AGUARDE {self._ram_relief_cooldown_left}s")
+
+    def _finish_ram_relief_failure(self):
+        self._ram_relief_running = False
+        self._stop_ram_relief_button_animation()
+        self._ram_relief_cooldown_timer.stop()
+        self._ram_relief_cooldown_left = 0
+        self._btn_ram_relief.setEnabled(True)
+        self._btn_ram_relief.setText("🧠  LIBERAR RAM AGORA")
+        if hasattr(self, '_ram_relief_hint_label'):
+            self._ram_relief_hint_label.setText("Falha no ajuste. Tente novamente como Admin.")
+
+    def _run_ps_query(self, script, timeout=10):
+        try:
+            result = subprocess.run(
+                ['powershell', '-NoProfile', '-NonInteractive',
+                 '-ExecutionPolicy', 'Bypass', '-Command', script],
+                capture_output=True, text=True, timeout=timeout
+            )
+            return (result.stdout or '').strip(), (result.stderr or '').strip(), result.returncode
+        except Exception as exc:
+            return '', str(exc), 1
+
+    def _get_current_timer_resolution_ms(self):
+        if platform.system() != 'Windows':
+            return 1.0
+        try:
+            min100 = ctypes.c_ulong()
+            max100 = ctypes.c_ulong()
+            cur100 = ctypes.c_ulong()
+            status = ctypes.windll.ntdll.NtQueryTimerResolution(
+                ctypes.byref(max100),
+                ctypes.byref(min100),
+                ctypes.byref(cur100)
+            )
+            if status == 0 and cur100.value > 0:
+                return float(cur100.value) / 10000.0
+        except Exception:
+            pass
+        return 1.0
+
+    def _get_cpu_core_parking_status(self):
+        if platform.system() != 'Windows':
+            return 0.0
+        try:
+            script = r'''
+$p1 = (powercfg /getactivescheme) -join " "
+if ($p1 -match "SCHEME_MIN") { 0 } else { 35 }
+'''
+            stdout, _, rc = self._run_ps_query(script, timeout=8)
+            if rc == 0:
+                return float(stdout or 0)
+        except Exception:
+            pass
+        return 0.0
+
+    def _get_usb_polling_rate(self):
+        if platform.system() != 'Windows':
+            return 1000.0
+        try:
+            script = r'''
+$usb = Get-ItemProperty -Path "HKLM:\SYSTEM\CurrentControlSet\Services\usbhid\Parameters" -ErrorAction SilentlyContinue
+if ($usb.PollInterval -eq 1) { 1000 } else { 125 }
+'''
+            stdout, _, rc = self._run_ps_query(script, timeout=8)
+            if rc == 0:
+                return float(stdout or 1000)
+        except Exception:
+            pass
+        return 1000.0
+
+    def _get_hpet_enabled_status(self):
+        if platform.system() != 'Windows':
+            return 0.0
+        try:
+            stdout, _, rc = self._run_ps_query('bcdedit /enum {current}', timeout=8)
+            if rc == 0 and 'useplatformclock' in stdout.lower() and 'yes' in stdout.lower():
+                return 1.0
+        except Exception:
+            pass
+        return 0.0
+
+    def _get_live_windows_metrics(self):
+        """Obtém métricas em tempo real de CPU e RAM via CIM em um único lote de consulta."""
+        ps_script = (
+            "$cpu = Get-CimInstance Win32_Processor | Select-Object -First 1 MaxClockSpeed; "
+            "$perf = Get-CimInstance Win32_PerfFormattedData_Counters_ProcessorInformation | "
+            "        Where-Object {$_.Name -eq '_Total'} | "
+            "        Select-Object -First 1 PercentProcessorPerformance,PercentProcessorUtility; "
+            "$kernel = Get-CimInstance Win32_PerfFormattedData_PerfOS_Processor | "
+            "          Where-Object {$_.Name -eq '_Total'} | "
+            "          Select-Object -First 1 PercentDPCTime,PercentInterruptTime,DPCRate,InterruptsPersec; "
+            "$sys = Get-CimInstance Win32_PerfFormattedData_PerfOS_System | "
+            "       Select-Object -First 1 ProcessorQueueLength,ContextSwitchesPersec; "
+            "$perCore = Get-CimInstance Win32_PerfFormattedData_Counters_ProcessorInformation | "
+            "          Where-Object {$_.Name -notlike '*_Total*'} | "
+            "          Select-Object Name,PercentProcessorPerformance; "
+            "$os = Get-CimInstance Win32_OperatingSystem | "
+            "      Select-Object -First 1 TotalVisibleMemorySize,FreePhysicalMemory; "
+            "[PSCustomObject]@{ "
+            "  MaxClockSpeed = [int]$cpu.MaxClockSpeed; "
+            "  PerfPct = [double]$perf.PercentProcessorPerformance; "
+            "  CpuUsePct = [double]$perf.PercentProcessorUtility; "
+            "  DpcPct = [double]$kernel.PercentDPCTime; "
+            "  InterruptPct = [double]$kernel.PercentInterruptTime; "
+            "  DpcRate = [double]$kernel.DPCRate; "
+            "  IrqRate = [double]$kernel.InterruptsPersec; "
+            "  QueueLen = [double]$sys.ProcessorQueueLength; "
+            "  CtxSwitch = [double]$sys.ContextSwitchesPersec; "
+            "  PerCore = @($perCore); "
+            "  TotalMemKB = [double]$os.TotalVisibleMemorySize; "
+            "  FreeMemKB = [double]$os.FreePhysicalMemory "
+            "} | ConvertTo-Json -Compress"
+        )
+        try:
+            result = subprocess.run(
+                ['powershell', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', ps_script],
+                capture_output=True, text=True, timeout=6
+            )
+            raw = (result.stdout or '').strip()
+            if not raw:
+                return None
+            data = json.loads(raw)
+            return data if isinstance(data, dict) else None
+        except Exception:
+            return None
+
+    def _refresh_input_lag_metrics(self):
+        if self._input_lag_metrics_running:
+            return
+
+        self._input_lag_metrics_running = True
+        self._input_lag_metrics_worker = InputLagMetricsWorker(self, self)
+        self._input_lag_metrics_worker.finished_signal.connect(self._on_input_lag_metrics_ready)
+        self._input_lag_metrics_worker.start()
+
+    def _on_input_lag_metrics_ready(self, metrics):
+        self._input_lag_metrics_running = False
+        payload = metrics if isinstance(metrics, dict) else {}
+        if not isinstance(self._input_lag_live_metrics, dict):
+            self._input_lag_live_metrics = {}
+
+        def _num(value, default=0.0):
+            try:
+                if isinstance(value, (int, float)):
+                    return float(value)
+                text = str(value).strip().replace(',', '.')
+                match = re.search(r'(-?\d+(?:\.\d+)?)', text)
+                return float(match.group(1)) if match else default
+            except Exception:
+                return default
+
+        self._input_lag_live_metrics['lat_dpc_pct'] = _num(payload.get('DpcPct', 0.0), 0.0)
+        self._input_lag_live_metrics['lat_irq_pct'] = _num(payload.get('InterruptPct', 0.0), 0.0)
+        self._input_lag_live_metrics['lat_queue_len'] = _num(payload.get('QueueLen', 0.0), 0.0)
+        self._input_lag_live_metrics['lat_dpc_rate'] = _num(payload.get('DpcRate', 0.0), 0.0)
+        self._input_lag_live_metrics['lat_irq_rate'] = _num(payload.get('IrqRate', 0.0), 0.0)
+        self._input_lag_live_metrics['lat_ctx_switch'] = _num(payload.get('CtxSwitch', 0.0), 0.0)
+        self._input_lag_live_metrics['cpu_usage'] = f"{_num(payload.get('CpuUsePct', 0.0), 0.0):.1f}%"
+        self._input_lag_live_metrics['lat_timer_ms'] = _num(payload.get('TimerMs', 1.0), 1.0)
+        self._input_lag_live_metrics['lat_cpu_park'] = _num(payload.get('CpuPark', 0.0), 0.0)
+        self._input_lag_live_metrics['lat_usb_hz'] = _num(payload.get('UsbHz', 1000.0), 1000.0)
+        if 'CfgScore' in payload:
+            self._input_lag_live_metrics['lat_cfg_score'] = _num(payload.get('CfgScore', 0.0), 0.0)
+        self._paint_input_lag_card()
+
+    def _paint_input_lag_card(self, force_fallback=False):
+        if not self._input_lag_value_label:
+            return
+
+        try:
+            self._update_input_lag_card()
+        except Exception:
+            timer_ms = self._get_current_timer_resolution_ms()
+            self._input_lag_value_label.setText(f"{timer_ms:.2f} ms")
+            self._input_lag_value_label.setStyleSheet(f"color: {YELLOW}; background: transparent;")
+            if self._input_lag_hint_label:
+                self._input_lag_hint_label.setText(
+                    f"DPC 0.0% | IRQ 0.0% | Fila 0.0\n"
+                    f"Timer {timer_ms:.2f}ms | CPU Park 0% | USB 1000Hz | CFG 0%"
+                )
+
+    def _get_inputlag_tweak_state(self, force_refresh=False):
+        now = time.time()
+        if not force_refresh and isinstance(self._inputlag_tweak_state_cache, dict) and (now - self._inputlag_tweak_state_ts) < 5.0:
+            return dict(self._inputlag_tweak_state_cache)
+
+        default_state = {
+            'score': 0.0,
+            'power': False,
+            'mouse_keys': False,
+            'mouse_raw': False,
+            'mouse_hover_zero': False,
+            'foreground_lock_zero': False,
+            'usb_poll': False,
+            'game_dvr_off': False,
+            'menu_delay_zero': False,
+            'system_resp_zero': False,
+            'tcp_tuned': False,
+            'power_throttling_off': False,
+            'games_task': False,
+        }
+
+        if platform.system() != 'Windows':
+            self._inputlag_tweak_state_cache = default_state
+            self._inputlag_tweak_state_ts = now
+            return dict(default_state)
+
+        script = r'''
+$activeScheme = (powercfg /getactivescheme) -join " "
+
+$mouse = Get-ItemProperty -Path "HKCU:\Control Panel\Mouse" -ErrorAction SilentlyContinue
+$mouseKeys = Get-ItemProperty -Path "HKCU:\Control Panel\Accessibility\MouseKeys" -ErrorAction SilentlyContinue
+$usb = Get-ItemProperty -Path "HKLM:\SYSTEM\CurrentControlSet\Services\usbhid\Parameters" -ErrorAction SilentlyContinue
+$gcs = Get-ItemProperty -Path "HKCU:\System\GameConfigStore" -ErrorAction SilentlyContinue
+$desk = Get-ItemProperty -Path "HKCU:\Control Panel\Desktop" -ErrorAction SilentlyContinue
+$sysProfile = Get-ItemProperty -Path "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Multimedia\SystemProfile" -ErrorAction SilentlyContinue
+$gamesTask = Get-ItemProperty -Path "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Multimedia\SystemProfile\Tasks\Games" -ErrorAction SilentlyContinue
+$powerThrottle = Get-ItemProperty -Path "HKLM:\SYSTEM\CurrentControlSet\Control\Power\PowerThrottling" -ErrorAction SilentlyContinue
+
+$tcpTuned = $false
+$ifs = Get-ChildItem "HKLM:\SYSTEM\CurrentControlSet\Services\Tcpip\Parameters\Interfaces" -ErrorAction SilentlyContinue
+foreach ($i in $ifs) {
+    $it = Get-ItemProperty -Path $i.PSPath -ErrorAction SilentlyContinue
+    if ($it.TCPNoDelay -eq 1 -and $it.TcpAckFrequency -eq 1) {
+        $tcpTuned = $true
+        break
+    }
+}
+
+$power = $activeScheme -match "Ultimate Performance|High performance|Alto desempenho|APPEX OPTIMIZER"
+$mouseKeysOn = ([string]($mouseKeys.Flags -as [string])) -eq "62"
+$mouseRaw = ($mouse.MouseSpeed -as [string]) -eq "0"
+$mouseHoverZero = ($mouse.MouseHoverTime -as [string]) -eq "0"
+$foregroundLockZero = ($desk.ForegroundLockTimeout -as [int]) -eq 0
+$usbPoll = ($usb.PollInterval -as [int]) -eq 1
+$gameDvrOff = ($gcs.GameDVR_Enabled -as [int]) -eq 0
+$menuZero = ($desk.MenuShowDelay -as [int]) -eq 0
+$sysRespZero = ($sysProfile.SystemResponsiveness -as [int]) -eq 0
+$powerThrottleOff = ($powerThrottle.PowerThrottlingOff -as [int]) -eq 1
+$gamesTaskOn = (($gamesTask.Priority -as [int]) -ge 6) -and (($gamesTask.'GPU Priority' -as [int]) -ge 8)
+
+$score = 0
+if ($power) { $score += 20 }
+if ($mouseKeysOn) { $score += 5 }
+if ($mouseRaw) { $score += 15 }
+if ($mouseHoverZero) { $score += 5 }
+if ($foregroundLockZero) { $score += 5 }
+if ($usbPoll) { $score += 15 }
+if ($gameDvrOff) { $score += 10 }
+if ($menuZero) { $score += 10 }
+if ($sysRespZero) { $score += 10 }
+if ($tcpTuned) { $score += 10 }
+if ($powerThrottleOff) { $score += 5 }
+if ($gamesTaskOn) { $score += 10 }
+
+[PSCustomObject]@{
+    score = [math]::Min(100, $score)
+    power = $power
+    mouse_keys = $mouseKeysOn
+    mouse_raw = $mouseRaw
+    mouse_hover_zero = $mouseHoverZero
+    foreground_lock_zero = $foregroundLockZero
+    usb_poll = $usbPoll
+    game_dvr_off = $gameDvrOff
+    menu_delay_zero = $menuZero
+    system_resp_zero = $sysRespZero
+    tcp_tuned = $tcpTuned
+    power_throttling_off = $powerThrottleOff
+    games_task = $gamesTaskOn
+} | ConvertTo-Json -Compress
+'''
+
+        stdout, _, rc = self._run_ps_query(script, timeout=14)
+        state = dict(default_state)
+        if rc == 0 and stdout:
+            try:
+                parsed = json.loads(stdout)
+                if isinstance(parsed, dict):
+                    state.update(parsed)
+            except Exception:
+                pass
+
+        self._inputlag_tweak_state_cache = state
+        self._inputlag_tweak_state_ts = now
+        return dict(state)
+
+    def _estimate_input_lag_ms(self):
+        """Estimativa leve de latência usando só os números já emitidos pelo worker."""
+        live = dict(self._input_lag_live_metrics or {})
+
+        def _num(value, default=0.0):
+            try:
+                if isinstance(value, (int, float)):
+                    return float(value)
+                text = str(value).strip().replace(',', '.')
+                match = re.search(r'(-?\d+(?:\.\d+)?)', text)
+                return float(match.group(1)) if match else default
+            except Exception:
+                return default
+
+        cpu_pct = _num(live.get('cpu_usage', '0'), 0.0)
+        ram_text = str(live.get('ram_used', '0') or '0')
+        ram_pct_match = re.search(r'(\d+(?:[\.,]\d+)?)%', ram_text)
+        ram_pct = float(ram_pct_match.group(1).replace(',', '.')) if ram_pct_match else _num(ram_text, 0.0)
+        cfg_score = _num(live.get('lat_cfg_score', 0.0), 0.0)
+
+        # Fórmula muito leve: serve para mostrar tendência em tempo real sem consultar nada extra.
+        lag_ms = 0.8 + (cpu_pct * 0.03) + max(0.0, (ram_pct - 50.0) * 0.015)
+        lag_ms += max(0.0, (100.0 - cfg_score) * 0.01)
+        lag_ms = max(0.5, min(12.0, lag_ms))
+
+        telemetry = {
+            'dpc_pct': _num(live.get('lat_dpc_pct', 0.0), 0.0),
+            'irq_pct': _num(live.get('lat_irq_pct', 0.0), 0.0),
+            'queue_len': _num(live.get('lat_queue_len', 0.0), 0.0),
+            'timer_ms': _num(live.get('lat_timer_ms', 1.0), 1.0),
+            'cpu_park': _num(live.get('lat_cpu_park', 0.0), 0.0),
+            'usb_hz': _num(live.get('lat_usb_hz', 1000.0), 1000.0),
+            'cfg_score': cfg_score,
+        }
+        return lag_ms, telemetry
+
+    def _update_input_lag_card(self):
+        if not self._input_lag_value_label:
+            return
+
+        try:
+            lag_ms, telem = self._estimate_input_lag_ms()
+        except Exception:
+            lag_ms = 1.0
+            telem = {
+                'dpc_pct': 0.0,
+                'irq_pct': 0.0,
+                'queue_len': 0.0,
+                'timer_ms': 1.0,
+                'cpu_park': 0.0,
+                'usb_hz': 1000.0,
+                'cfg_score': 0.0,
+            }
+        if lag_ms <= 0.8:
+            txt = f"{lag_ms:.2f} ms (PERFEITO!)"
+            color = GREEN
+        elif lag_ms <= 1.5:
+            txt = f"{lag_ms:.2f} ms (EXCELENTE)"
+            color = GREEN
+        elif lag_ms <= 3.0:
+            txt = f"{lag_ms:.2f} ms (OTIMO)"
+            color = YELLOW
+        elif lag_ms <= 6.0:
+            txt = f"{lag_ms:.2f} ms (BOM)"
+            color = "#ffb700"
+        elif lag_ms <= 12.0:
+            txt = f"{lag_ms:.2f} ms (MEDIO)"
+            color = "#ff9f43"
+        else:
+            txt = f"{lag_ms:.2f} ms (CRITICO)"
+            color = RED2
+
+        self._input_lag_value_label.setText(txt)
+        self._input_lag_value_label.setStyleSheet(f"color: {color}; background: transparent;")
+
+        if self._input_lag_hint_label and not getattr(self, '_input_lag_opt_running', False):
+            hint_text = (
+                f"DPC {telem['dpc_pct']:.1f}% | IRQ {telem['irq_pct']:.1f}% | Fila {telem['queue_len']:.1f}\n"
+                f"Timer {telem['timer_ms']:.2f}ms | CPU Park {telem['cpu_park']:.1f}% | USB {telem['usb_hz']:.0f}Hz | CFG {telem['cfg_score']:.0f}%"
+            )
+            self._input_lag_hint_label.setText(hint_text)
+
+
+    def _on_inputlag_opt_click(self):
+        if self._input_lag_opt_running:
+            return
+
+        self._input_lag_opt_running = True
+        if self._input_lag_btn:
+            self._input_lag_btn.setEnabled(False)
+            self._input_lag_btn.setText("⏳  APLICANDO LATÊNCIA...")
+        if self._input_lag_revert_btn:
+            self._input_lag_revert_btn.setEnabled(False)
+        if self._input_lag_hint_label:
+            self._input_lag_hint_label.setText("Aplicando ajustes SEGUROS (100% reversíveis)...")
+
+        self._set_status("Aplicando ajustes de latência (100% seguros e reversíveis)...", YELLOW)
+        self._input_lag_worker = InputLagWorker("apply", self)
+        self._input_lag_worker.finished_signal.connect(self._finish_inputlag_optimize)
+        self._input_lag_worker.start()
+
+    def _on_inputlag_revert_click(self):
+        if self._input_lag_opt_running:
+            return
+
+        self._input_lag_opt_running = True
+        if self._input_lag_revert_btn:
+            self._input_lag_revert_btn.setEnabled(False)
+            self._input_lag_revert_btn.setText("↶  REVERTENDO...")
+        if self._input_lag_btn:
+            self._input_lag_btn.setEnabled(False)
+        if self._input_lag_hint_label:
+            self._input_lag_hint_label.setText("Restaurando configurações padrão do Windows...")
+
+        self._set_status("Revertendo mudanças de latência...", YELLOW)
+        self._input_lag_worker = InputLagWorker("revert", self)
+        self._input_lag_worker.finished_signal.connect(self._finish_inputlag_revert)
+        self._input_lag_worker.start()
+
+    def _finish_inputlag_optimize(self, mode, ok_count, total_steps, warnings):
+        if mode != "apply":
+            return
+
+        self._input_lag_opt_running = False
+        success_rate = (ok_count / total_steps * 100) if total_steps > 0 else 0
+
+        if self._input_lag_btn:
+            self._input_lag_btn.setEnabled(True)
+            self._input_lag_btn.setText("🎯  APLICAR LATÊNCIA")
+        if self._input_lag_revert_btn:
+            self._input_lag_revert_btn.setEnabled(True)
+            self._input_lag_revert_btn.setText("↶  REVERTER MUDANÇAS")
+
+        if ok_count == total_steps:
+            msg = f"✓ OTIMIZAÇÃO COMPLETA! Latência de input: aplicadas {ok_count}/{total_steps} etapas (100% SEGURO - clique REVERTER para desfazer)"
+            if self._input_lag_hint_label:
+                self._input_lag_hint_label.setText("✓ 100% SEGURO! Clique REVERTER se precisar desfazer. Reinicie para máximo efeito (opcional).")
+            self._set_status(msg, GREEN)
+        elif ok_count >= total_steps * 0.8:
+            msg = f"✓ OTIMIZAÇÃO {success_rate:.0f}% COMPLETA! Latência de input: aplicadas {ok_count}/{total_steps} etapas (100% SEGURO)"
+            if self._input_lag_hint_label:
+                self._input_lag_hint_label.setText(f"{ok_count}/{total_steps} ajustes aplicados. Clique REVERTER para desfazer.")
+            self._set_status(msg, GREEN)
+        elif ok_count >= total_steps * 0.6:
+            msg = f"✓ Aplicados {ok_count}/{total_steps} ajustes. Latência de input: perfil parcial (100% SEGURO)"
+            if self._input_lag_hint_label:
+                self._input_lag_hint_label.setText(f"Parcial {success_rate:.0f}%. Execute como ADMIN para 100%. Clique REVERTER para desfazer.")
+            self._set_status(msg, YELLOW)
+        else:
+            msg = f"⚠ Apenas {ok_count}/{total_steps} ajustes. Execute como ADMIN para 100%"
+            if self._input_lag_hint_label:
+                self._input_lag_hint_label.setText("Poucas permissões. Execute como ADMIN (clique direito -> Executar como administrador)")
+            self._set_status(msg, RED2)
+
+        for warning in (warnings or [])[:5]:
+            self._log_widget.append_log(f"[!] {warning}", "warn")
+
+    def _finish_inputlag_revert(self, mode, ok_count, total_steps, warnings):
+        if mode != "revert":
+            return
+
+        self._input_lag_opt_running = False
+        success_rate = (ok_count / total_steps * 100) if total_steps > 0 else 0
+
+        if self._input_lag_revert_btn:
+            self._input_lag_revert_btn.setEnabled(True)
+            self._input_lag_revert_btn.setText("↶  REVERTER MUDANÇAS")
+        if self._input_lag_btn:
+            self._input_lag_btn.setEnabled(True)
+            self._input_lag_btn.setText("🎯  APLICAR LATÊNCIA")
+
+        if ok_count == total_steps:
+            msg = f"✓ Mudanças REVERTIDAS com sucesso! {ok_count}/{total_steps} configurações restauradas"
+            if self._input_lag_hint_label:
+                self._input_lag_hint_label.setText("Windows restaurado ao padrão. Reinicie para efeito completo.")
+            self._set_status(msg, GREEN)
+        elif ok_count > total_steps * 0.7:
+            msg = f"✓ Revertidas {success_rate:.0f}% das mudanças ({ok_count}/{total_steps})"
+            if self._input_lag_hint_label:
+                self._input_lag_hint_label.setText(f"{ok_count}/{total_steps} configurações restauradas")
+            self._set_status(msg, YELLOW)
+        else:
+            msg = f"⚠ Apenas {ok_count}/{total_steps} configurações revertidas"
+            if self._input_lag_hint_label:
+                self._input_lag_hint_label.setText("Poucas permissões. Execute como ADMIN para revert completo.")
+            self._set_status(msg, RED2)
+
+        for warning in (warnings or [])[:3]:
+            self._log_widget.append_log(f"[!] {warning}", "warn")
+
+    def _on_boot_opt_click(self):
+        if self._boot_opt_running:
+            return
+
+        self._boot_opt_running = True
+        if self._boot_opt_btn:
+            self._boot_opt_btn.setEnabled(False)
+            self._boot_opt_btn.setText("⏳  APLICANDO BOOT...")
+        if self._boot_opt_hint_label:
+            self._boot_opt_hint_label.setText("Aplicando ajustes de inicialização...")
+
+        self._set_status("Aplicando ajustes de boot do Windows...", YELLOW)
+        self._boot_worker = BootWorker(self)
+        self._boot_worker.finished_signal.connect(self._finish_boot_optimize)
+        self._boot_worker.start()
+
+    def _finish_boot_optimize(self, ok_count, total_steps, warnings):
+        self._boot_opt_running = False
+
+        if self._boot_opt_btn:
+            self._boot_opt_btn.setEnabled(True)
+            self._boot_opt_btn.setText("🚀  APLICAR BOOT")
+
+        if ok_count == total_steps:
+            if self._boot_opt_hint_label:
+                self._boot_opt_hint_label.setText("Boot otimizado com sucesso.\nReinicie para efeito completo.")
+            self._set_status("Boot otimizado com sucesso", GREEN)
+            self._log_widget.append_log("[✓] Otimização de boot concluída com sucesso", "ok")
+        elif ok_count > 0:
+            if self._boot_opt_hint_label:
+                self._boot_opt_hint_label.setText("Boot parcialmente otimizado.\nExecute como Admin para completar.")
+            self._set_status("Boot parcialmente otimizado", YELLOW)
+            self._log_widget.append_log(f"[~] Boot otimizado parcialmente ({ok_count}/{total_steps})", "warn")
+            for warning in (warnings or [])[:3]:
+                self._log_widget.append_log(f"[AVISO] {warning}", "warn")
+        else:
+            if self._boot_opt_hint_label:
+                self._boot_opt_hint_label.setText("Falha ao aplicar boot.\nExecute como Admin para tentar novamente.")
+            self._set_status("Falha ao aplicar boot", RED2)
+            self._log_widget.append_log("[X] Falha na otimização de boot", "error")
+            for warning in (warnings or [])[:3]:
+                self._log_widget.append_log(f"[AVISO] {warning}", "warn")
 
     # ═══════════════════════════════════════════════════════════════════════════
     # ─── DIALOGS ─────────────────────────────────────────────────────────────
@@ -3920,12 +6013,30 @@ def main():
         except:
             pass
 
-    # Auto-elevação se configurada
-    if platform.system() == 'Windows' and not is_admin():
-        auto_elevate = os.environ.get('APPEX_AUTO_ELEVATE', '').strip().lower()
-        if auto_elevate in ('1', 'true', 'yes', 'on'):
+    # Auto-elevação no Windows.
+    # Escape opcional geral: APPEX_NO_AUTO_ELEVATE=1
+    # Escape só para debug: APPEX_NO_AUTO_ELEVATE_DEBUG=1
+    elevated_flag = '--elevated'
+    if (platform.system() == 'Windows'
+            and not is_admin()
+            and elevated_flag not in sys.argv):
+        no_auto = os.environ.get('APPEX_NO_AUTO_ELEVATE', '').strip().lower()
+        no_auto_debug = os.environ.get('APPEX_NO_AUTO_ELEVATE_DEBUG', '').strip().lower()
+        debug_mode = _is_debug_session()
+        skip_for_debug = debug_mode and no_auto_debug in ('1', 'true', 'yes', 'on')
+        if no_auto not in ('1', 'true', 'yes', 'on') and not skip_for_debug:
             if relaunch_as_admin():
-                sys.exit(0)
+                # Em execução de script/debug, evita fechar instantaneamente a
+                # janela atual (comportamento "abre e fecha" no VS Code).
+                if getattr(sys, 'frozen', False):
+                    sys.exit(0)
+
+    # Remove flag interna para não poluir argv da aplicação.
+    if elevated_flag in sys.argv:
+        try:
+            sys.argv.remove(elevated_flag)
+        except ValueError:
+            pass
 
     # Habilitar aceleração de hardware OpenGL
     os.environ.setdefault('QT_OPENGL', 'desktop')

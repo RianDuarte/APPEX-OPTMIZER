@@ -1,0 +1,9 @@
+{
+  "profile": "mistral",
+  "env": {
+    "MISTRAL_API_KEY": "B0fwCWTWtqqCslkLeJdf3lAM0CYtSiM4",
+    "MISTRAL_MODEL": "devstral-latest",
+    "MISTRAL_BASE_URL": "https://api.mistral.ai/v1"
+  },
+  "createdAt": "2026-04-26T04:13:56.766Z"
+}

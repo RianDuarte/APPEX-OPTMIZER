@@ -1,4 +1,4 @@
-﻿"""
+"""
 ##APPEX OPTIMIZER - PyQt6 Edition com Aceleração de Hardware
 Migração completa de Tkinter para PyQt6/QOpenGLWidget
 Requer: Python 3.9+, PyQt6, psutil
@@ -27,6 +27,15 @@ import atexit
 from datetime import datetime
 from typing import Optional, Dict, List, Any, Callable
 
+# ─── Local Imports ────────────────────────────────────────────────────────────
+try:
+    from drivers import find_best_perf_driver, DriverInstallWorker
+except ImportError:
+    # Fallback import path
+    import drivers
+    find_best_perf_driver = drivers.find_best_perf_driver
+    DriverInstallWorker = drivers.DriverInstallWorker
+
 # ─── PyQt6 Imports ────────────────────────────────────────────────────────────
 from PyQt6.QtWidgets import (
     QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout,
@@ -39,7 +48,7 @@ from PyQt6.QtCore import (
     Qt, QTimer, QThread, pyqtSignal, QSize, QPoint, QRect,
     QPropertyAnimation, QEasingCurve, QParallelAnimationGroup,
     QSequentialAnimationGroup, pyqtProperty, QObject, QEvent,
-    QUrl, QMimeData
+    QUrl, QMimeData, QMutex
 )
 from PyQt6.QtGui import (
     QFont, QColor, QPalette, QPixmap, QIcon, QPainter,
@@ -784,26 +793,40 @@ class AIAnalyzer:
             age_days = (now - ddate).days if ddate else None
             age_txt = f'{age_days} dias' if isinstance(age_days, int) else 'data indisponível'
 
+            # Find best performance driver for this hardware
+            best_driver = find_best_perf_driver(cat, dname, mfg)
+            best_version = best_driver.get('version', 'Versão mais recente estável') if best_driver else 'Versão mais recente estável'
+
             priority = 'INFO'
             action = 'Driver adequado instalado.'
             detail = 'Nenhuma atualização crítica necessária.'
+            needs_update = False
 
             if 'microsoft' in mfg.lower() and cat in ('GPU', 'CHIPSET', 'REDE'):
                 priority = 'ALTO'
                 action = f'Substituir driver genérico Microsoft por oficial de {cat}.'
                 detail = 'Drivers genéricos reduzem desempenho.'
+                needs_update = True
+            elif best_driver and ver != best_driver.get('version'):
+                priority = 'ALTO'
+                action = f'Atualizar {cat} para versão ideal de performance.'
+                detail = f'Versão atual ({ver}) não é a ideal para máximo desempenho.'
+                needs_update = True
             elif isinstance(age_days, int) and age_days > thresholds.get(cat, 365):
                 priority = 'MÉDIO'
                 action = f'Atualizar {cat} para versão mais recente.'
                 detail = f'Driver atual antigo ({age_txt}).'
+                needs_update = True
 
             recs.append({
                 'priority': priority, 'category': cat,
                 'status': f'{dname} | {mfg} | {age_txt}',
                 'current_version': ver,
-                'best_version': 'Versão mais recente estável',
+                'best_version': best_version,
                 'action': action, 'detail': detail,
                 'device_name': dname, 'manufacturer': mfg,
+                'needs_update': needs_update,
+                'best_driver_info': best_driver
             })
 
         return {
@@ -2522,7 +2545,7 @@ class CpuClockReader:
             cores_out = []
 
             if any(str(e.get('type', '') or '').upper() in ('P', 'E') for e in lhm_entries):
-p0 = _pick_lhm_entry('P', 0)
+                p0 = _pick_lhm_entry('P', 0)
                 e0 = _pick_lhm_entry('E', 0)
                 for entry in (p0, e0):
                     if entry:
@@ -2854,6 +2877,8 @@ class ApexOptimizerWindow(QMainWindow):
         self._scan_worker = None
         self._optimize_worker = None
         self._driver_worker = None
+        self._driver_install_worker = None
+        self._install_worker_lock = QMutex()  # Mutex for thread safety
 
         # Frameless window com chrome customizada
         self.setWindowFlags(
@@ -4394,7 +4419,7 @@ class ApexOptimizerWindow(QMainWindow):
             self._stat_value_labels['ram_usage'].setText(f"Uso: {ram_used}")
 
 
-def _update_core_clock_grid(self, cores: list, source: str, hybrid: bool):
+    def _update_core_clock_grid(self, cores: list, source: str, hybrid: bool):
         def _entry_mhz(entry: dict) -> float:
             if isinstance(entry.get('mhz'), (int, float)):
                 return float(entry.get('mhz') or 0.0)
@@ -4652,6 +4677,180 @@ def _update_core_clock_grid(self, cores: list, source: str, hybrid: bool):
         self._driver_status_label.setStyleSheet(f"color: {RED}; background: transparent;")
         self._log_widget.append_log(f"[ERRO] Driver scan: {error}", "error")
 
+    def _debug_install_driver(self, driver_rec: dict, progress_bar: QProgressBar):
+        """Debug method to verify button click."""
+        try:
+            print("DEBUG: Botão clicado!")  # Debug print
+            self._log_widget.append_log(f"[🔧] Botão clicado - Iniciando instalação", "info")
+            self._install_driver(driver_rec, progress_bar)
+        except Exception as e:
+            import traceback
+            print(f"ERROR in _debug_install_driver: {e}")
+            traceback.print_exc()
+            self._log_widget.append_log(f"[❌] Erro ao iniciar instalação: {e}", "error")
+            progress_bar.setFormat("✗ Erro")
+            progress_bar.setVisible(True)
+
+    def _install_driver(self, driver_rec: dict, progress_bar: QProgressBar):
+        """Install driver automatically."""
+        try:
+            from drivers import DriverInstallWorker, find_best_perf_driver
+
+            category = driver_rec.get('category', '')
+            device_name = driver_rec.get('device_name', '')
+            manufacturer = driver_rec.get('manufacturer', '')
+            best_driver_info = driver_rec.get('best_driver_info', {})
+
+            # If no best_driver_info, try to find it
+            if not best_driver_info:
+                best_driver_info = find_best_perf_driver(category, device_name, manufacturer)
+                if not best_driver_info:
+                    self._log_widget.append_log(f"[⚠] Driver ideal não encontrado para {device_name}", "warn")
+                    return
+
+            # Show progress bar
+            progress_bar.setVisible(True)
+            progress_bar.setValue(0)
+            progress_bar.setFormat("Preparando...")
+
+            self._log_widget.append_log(f"[🚀] Iniciando instalação para {device_name}", "info")
+
+            # Clean up any previous worker (with mutex protection)
+            self._install_worker_lock.lock()
+            try:
+                if hasattr(self, '_driver_install_worker') and self._driver_install_worker:
+                    try:
+                        if self._driver_install_worker.isRunning():
+                            self._driver_install_worker.stop()  # Use the stop method
+                        else:
+                            self._driver_install_worker.quit()
+                    except Exception as e:
+                        print(f"WARNING: Error cleaning up worker: {e}")
+                    finally:
+                        self._driver_install_worker = None
+            finally:
+                self._install_worker_lock.unlock()
+
+            # Prepare driver info for installer
+            driver_info = best_driver_info.copy()
+            driver_info.update({
+                'device_name': device_name,
+                'category': category,
+                'manufacturer': manufacturer,
+                'download_url': driver_info.get('url', '')
+            })
+
+            # Create and start installer worker
+            self._driver_install_worker = DriverInstallWorker(driver_info)
+            self._driver_install_worker.progress.connect(lambda p: self._update_driver_progress(p, progress_bar, device_name))
+            self._driver_install_worker.status.connect(lambda s: self._update_driver_status(s, progress_bar))
+            self._driver_install_worker.finished.connect(lambda success, msg: self._on_driver_install_finished(success, msg, device_name, progress_bar))
+            self._driver_install_worker.start()
+
+            progress_bar.setFormat("Baixando...")
+            print("DEBUG: Worker started successfully!")
+
+        except Exception as e:
+            import traceback
+            print(f"ERROR in _install_driver: {e}")
+            traceback.print_exc()
+            self._log_widget.append_log(f"[❌] Erro ao iniciar instalação: {e}", "error")
+            progress_bar.setFormat("✗ Erro")
+            progress_bar.setVisible(True)
+        driver_info = best_driver_info.copy()
+        driver_info.update({
+            'device_name': device_name,
+            'category': category,
+            'manufacturer': manufacturer,
+            'download_url': driver_info.get('url', '')
+        })
+
+        # Show progress bar
+        progress_bar.setVisible(True)
+        progress_bar.setValue(0)
+        progress_bar.setFormat("Baixando...")
+
+        # Create and start installer worker
+        self._driver_install_worker = DriverInstallWorker(driver_info)
+        self._driver_install_worker.progress.connect(lambda p: self._update_driver_progress(p, progress_bar, device_name))
+        self._driver_install_worker.status.connect(lambda s: self._update_driver_status(s, progress_bar))
+        self._driver_install_worker.finished.connect(lambda success, msg: self._on_driver_install_finished(success, msg, device_name, progress_bar))
+        self._driver_install_worker.start()
+
+        current_version = driver_rec.get('current_version', 'desconhecida')
+        target_version = best_driver_info.get('version', 'desconhecida')
+        self._log_widget.append_log(f"[🚀] Atualizando {device_name} de {current_version} para {target_version}", "ok")
+
+    def _update_driver_progress(self, percent: int, progress_bar: QProgressBar, device_name: str):
+        """Update progress bar and status."""
+        progress_bar.setValue(percent)
+        if percent < 100:
+            progress_bar.setFormat(f"Baixando... {percent}%")
+        else:
+            progress_bar.setFormat("Instalando...")
+
+    def _update_driver_status(self, status: str, progress_bar: QProgressBar):
+        """Update status text."""
+        if "Instalando" in status:
+            progress_bar.setFormat("Instalando...")
+            progress_bar.setValue(100)
+
+    def _on_driver_install_finished(self, success: bool, message: str, device_name: str, progress_bar: QProgressBar):
+        """Handle driver installation completion."""
+        try:
+            # Clean up worker (with mutex protection)
+            self._install_worker_lock.lock()
+            try:
+                if hasattr(self, '_driver_install_worker') and self._driver_install_worker:
+                    try:
+                        self._driver_install_worker.stop()  # Use the stop method
+                    except Exception as e:
+                        print(f"WARNING: Error cleaning up worker in finished: {e}")
+                    finally:
+                        self._driver_install_worker = None
+            finally:
+                self._install_worker_lock.unlock()
+
+            if success:
+                progress_bar.setFormat("✓ Concluído!")
+                progress_bar.setStyleSheet("""
+                    QProgressBar {
+                        border: 1px solid #3a3a4a;
+                        border-radius: 3px;
+                        background: #2a2a3a;
+                        text-align: center;
+                        color: white;
+                    }
+                    QProgressBar::chunk {
+                        background: #27ae60;
+                        border-radius: 2px;
+                    }
+                """)
+                self._log_widget.append_log(f"[✓] Driver instalado com sucesso: {device_name}", "ok")
+                # Refresh driver scan after installation
+                QTimer.singleShot(2000, self._start_driver_scan)
+            else:
+                progress_bar.setFormat("✗ Falha")
+                progress_bar.setStyleSheet("""
+                    QProgressBar {
+                        border: 1px solid #3a3a4a;
+                        border-radius: 3px;
+                        background: #2a2a3a;
+                        text-align: center;
+                        color: white;
+                    }
+                    QProgressBar::chunk {
+                        background: #c1272d;
+                        border-radius: 2px;
+                    }
+                """)
+                self._log_widget.append_log(f"[❌] Falha na instalação: {device_name} - {message}", "error")
+        except Exception as e:
+            import traceback
+            print(f"ERROR in _on_driver_install_finished: {e}")
+            traceback.print_exc()
+            self._log_widget.append_log(f"[❌] Erro crítico no final da instalação: {e}", "error")
+
     def _render_driver_results(self):
         # Clear old results
         while self._driver_results_layout.count():
@@ -4780,6 +4979,83 @@ def _update_core_clock_grid(self, cores: list, source: str, hybrid: bool):
                 detail_label.setStyleSheet(f"color: #999; background: transparent;")
                 detail_label.setWordWrap(True)
                 cl.addWidget(detail_label)
+
+            # Install button for drivers that need update
+            if rec.get('needs_update', False):
+                # Create horizontal layout for button and progress
+                install_layout = QHBoxLayout()
+                install_layout.setContentsMargins(0, 0, 0, 0)
+                install_layout.setSpacing(8)
+
+                # Install button (red color)
+                install_btn = HoverButton("Instalar")
+                install_btn.setFont(QFont("Segoe UI", 10, QFont.Weight.Bold))
+                install_btn.set_colors("#c1272d", "#e1373d")  # Red color
+                install_btn.setFixedHeight(26)
+                install_btn.setFixedWidth(85)
+                install_btn.setStyleSheet("""
+                    QPushButton {
+                        background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
+                                                   stop:0 #c1272d, stop:1 #a1171d);
+                        border-radius: 4px;
+                        padding: 0 6px;
+                        color: white;
+                        border: 1px solid #d1373d;
+                        font-weight: bold;
+                        min-width: 75px;
+                        font-size: 9pt;
+                        font-family: 'Segoe UI', Arial, sans-serif;
+                        height: 24px;
+                        padding: 0 6px;
+                    }
+                    QPushButton:hover {
+                        background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
+                                                   stop:0 #e1373d, stop:1 #c1272d);
+                        border: 1px solid #f1474d;
+                    }
+                    QPushButton:pressed {
+                        background: #a1171d;
+                        border: 1px solid #b1272d;
+                    }
+                    QPushButton:disabled {
+                        background: #5a5a6a;
+                        border: 1px solid #7a7a8a;
+                        color: #aaa;
+                    }
+                """)
+                # Progress bar
+                progress_bar = QProgressBar()
+                progress_bar.setFixedHeight(18)
+                progress_bar.setFixedWidth(140)
+                progress_bar.setVisible(False)
+                progress_bar.setTextVisible(True)
+                progress_bar.setAlignment(Qt.AlignmentFlag.AlignCenter)
+                progress_bar.setStyleSheet("""
+                    QProgressBar {
+                        border: 1px solid #3a3a4a;
+                        border-radius: 3px;
+                        background: #2a2a3a;
+                        text-align: center;
+                        color: white;
+                        min-height: 18px;
+                    }
+                    QProgressBar::chunk {
+                        background: qlineargradient(x1:0, y1:0, x2:1, y2:0,
+                                                   stop:0 #c1272d, stop:1 #a1171d);
+                        border-radius: 2px;
+                    }
+                """)
+
+                # Connect button with debug
+                install_btn.clicked.connect(lambda: self._debug_install_driver(rec, progress_bar))
+                install_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+                install_btn.setToolTip("Clique para instalar a versão ideal de performance")
+                install_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+
+                install_layout.addWidget(install_btn)
+                install_layout.addWidget(progress_bar)
+                install_layout.addStretch()
+                cl.addLayout(install_layout)
 
             self._driver_results_layout.addWidget(card)
 

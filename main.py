@@ -1,7 +1,7 @@
-"""
-##APPEX OPTIMIZER - PyQt6 Edition com Aceleração de Hardware
-Migração completa de Tkinter para PyQt6/QOpenGLWidget
-Requer: Python 3.9+, PyQt6, psutil
+﻿"""
+##APPEX OPTIMIZER - PySide6 Edition com Aceleração de Hardware
+Migração completa de Tkinter para PySide6/QOpenGLWidget
+Requer: Python 3.9+, PySide6, psutil
 Execute como Administrador para funcionalidade completa.##
 """
 
@@ -36,21 +36,21 @@ except ImportError:
     find_best_perf_driver = drivers.find_best_perf_driver
     DriverInstallWorker = drivers.DriverInstallWorker
 
-# ─── PyQt6 Imports ────────────────────────────────────────────────────────────
-from PyQt6.QtWidgets import (
+# ─── PySide6 Imports ────────────────────────────────────────────────────────────
+from PySide6.QtWidgets import (
     QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout,
     QGridLayout, QLabel, QPushButton, QFrame, QScrollArea,
     QTextEdit, QCheckBox, QTabBar, QStackedWidget, QSizePolicy,
     QDialog, QSpacerItem, QGraphicsDropShadowEffect, QToolTip,
     QProgressBar, QSplitter
 )
-from PyQt6.QtCore import (
-    Qt, QTimer, QThread, pyqtSignal, QSize, QPoint, QRect,
+from PySide6.QtCore import (
+    Qt, QTimer, QThread, Signal, QSize, QPoint, QRect,
     QPropertyAnimation, QEasingCurve, QParallelAnimationGroup,
-    QSequentialAnimationGroup, pyqtProperty, QObject, QEvent,
+    QSequentialAnimationGroup, Property, QObject, QEvent,
     QUrl, QMimeData, QMutex
 )
-from PyQt6.QtGui import (
+from PySide6.QtGui import (
     QFont, QColor, QPalette, QPixmap, QIcon, QPainter,
     QLinearGradient, QRadialGradient, QBrush, QPen,
     QFontDatabase, QCursor, QMouseEvent, QResizeEvent,
@@ -60,8 +60,8 @@ from PyQt6.QtGui import (
 
 # ─── OpenGL para aceleração de hardware ───────────────────────────────────────
 try:
-    from PyQt6.QtOpenGLWidgets import QOpenGLWidget
-    from PyQt6.QtOpenGL import QOpenGLWindow
+    from PySide6.QtOpenGLWidgets import QOpenGLWidget
+    from PySide6.QtOpenGL import QOpenGLWindow
     OPENGL_OK = True
 except ImportError:
     OPENGL_OK = False
@@ -409,26 +409,24 @@ class HardwareDetector:
         info.setdefault('cpu_cores', '?')
         info.setdefault('cpu_threads', '?')
 
-        # Hybrid CPU detection
+        # Hybrid CPU detection via Windows topology, not via name/thread heuristics.
         try:
-            cpu_name_l = str(info.get('cpu_name', '')).lower()
-            cores_i = self._as_int(info.get('cpu_cores', 0), 0)
-            threads_i = self._as_int(info.get('cpu_threads', 0), 0)
-            intel_gen = 0
-            m = re.search(r'(\d{2})(?:th)?\s*gen', str(info.get('cpu_name', '')), flags=re.I)
-            if m:
-                intel_gen = int(m.group(1))
-            p_cores = max(0, threads_i - cores_i)
-            e_cores = max(0, cores_i - p_cores)
-            is_hybrid = ('intel' in cpu_name_l and intel_gen >= 12
-                         and p_cores > 0 and e_cores > 0)
-            info['cpu_has_pe'] = is_hybrid
-            info['cpu_p_cores'] = p_cores if is_hybrid else 0
-            info['cpu_e_cores'] = e_cores if is_hybrid else 0
+            topology = CpuTopology()
+            core_types = [str(core.get('type', 'normal')).upper() for core in getattr(topology, 'cores', [])]
+            p_cores = sum(1 for core_type in core_types if core_type == 'P')
+            e_cores = sum(1 for core_type in core_types if core_type == 'E')
+            cpu_has_pe = bool(getattr(topology, 'hybrid', False) and p_cores > 0 and e_cores > 0)
+            info['cpu_has_pe'] = cpu_has_pe
+            info['cpu_p_cores'] = p_cores if cpu_has_pe else 0
+            info['cpu_e_cores'] = e_cores if cpu_has_pe else 0
+            info['cpu_p_threads'] = sum(len(core.get('logical_procs') or []) for core in getattr(topology, 'cores', []) if str(core.get('type', '')).upper() == 'P') if cpu_has_pe else 0
+            info['cpu_e_threads'] = sum(len(core.get('logical_procs') or []) for core in getattr(topology, 'cores', []) if str(core.get('type', '')).upper() == 'E') if cpu_has_pe else 0
         except:
             info['cpu_has_pe'] = False
             info['cpu_p_cores'] = 0
             info['cpu_e_cores'] = 0
+            info['cpu_p_threads'] = 0
+            info['cpu_e_threads'] = 0
 
         log(f"[+] CPU: {info.get('cpu_name', '?')}")
         prog(32)
@@ -1580,9 +1578,9 @@ class LogTextWidget(QTextEdit):
 
 class HardwareScanWorker(QThread):
     """Thread para scan de hardware sem bloquear a UI."""
-    progress = pyqtSignal(int)
-    log_signal = pyqtSignal(str)
-    finished_signal = pyqtSignal(dict)
+    progress = Signal(int)
+    log_signal = Signal(str)
+    finished_signal = Signal(dict)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -1632,9 +1630,9 @@ class HardwareScanWorker(QThread):
 
 class OptimizeWorker(QThread):
     """Thread para executar otimizações."""
-    progress = pyqtSignal(int)
-    log_signal = pyqtSignal(str, str)
-    finished_signal = pyqtSignal()
+    progress = Signal(int)
+    log_signal = Signal(str, str)
+    finished_signal = Signal()
 
     def __init__(self, options: dict, parent=None):
         super().__init__(parent)
@@ -1654,9 +1652,9 @@ class OptimizeWorker(QThread):
 
 class RevertWorker(QThread):
     """Thread para reverter otimizações."""
-    progress = pyqtSignal(int)
-    log_signal = pyqtSignal(str, str)
-    finished_signal = pyqtSignal()
+    progress = Signal(int)
+    log_signal = Signal(str, str)
+    finished_signal = Signal()
 
     def run(self):
         def log_cb(msg, level="info"):
@@ -1672,7 +1670,7 @@ class RevertWorker(QThread):
 
 class InputLagWorker(QThread):
     """Thread para aplicar/reverter o perfil de input."""
-    finished_signal = pyqtSignal(str, int, int, list)
+    finished_signal = Signal(str, int, int, list)
 
     def __init__(self, mode: str, parent=None):
         super().__init__(parent)
@@ -1873,7 +1871,7 @@ class InputLagWorker(QThread):
 
 class BootWorker(QThread):
     """Thread para aplicar otimizações de boot."""
-    finished_signal = pyqtSignal(int, int, list)
+    finished_signal = Signal(int, int, list)
 
     def _run_ps(self, script: str):
         try:
@@ -1922,7 +1920,7 @@ class BootWorker(QThread):
 
 class InputLagMetricsWorker(QThread):
     """Thread para coletar telemetria real de input lag sem travar a UI."""
-    finished_signal = pyqtSignal(dict)
+    finished_signal = Signal(dict)
 
     def __init__(self, owner, parent=None):
         super().__init__(parent)
@@ -1959,9 +1957,9 @@ class InputLagMetricsWorker(QThread):
 
 class DriverScanWorker(QThread):
     """Thread para scan de drivers."""
-    log_signal = pyqtSignal(str)
-    finished_signal = pyqtSignal(list, dict)
-    error_signal = pyqtSignal(str)
+    log_signal = Signal(str)
+    finished_signal = Signal(list, dict)
+    error_signal = Signal(str)
 
     def __init__(self, hw: dict, parent=None):
         super().__init__(parent)
@@ -2017,8 +2015,8 @@ class CpuTopology:
     """Detecta topologia do CPU (P-cores vs E-cores) via Windows API.
 
     Usa GetLogicalProcessorInformationEx com RelationProcessorCore.
-    Cada núcleo físico tem EfficiencyClass: 0=E-core, >0=P-core em Intel híbridos.
-    Em CPUs monolíticas (Ryzen/Intel clássico) todos têm EfficiencyClass=0.
+    Em CPUs híbridas, EfficiencyClass maior indica mais desempenho e menor eficiência.
+    Em CPUs monolíticas (Ryzen/Intel clássico), todos os núcleos acabam no mesmo grupo.
     """
 
     def __init__(self):
@@ -2139,7 +2137,9 @@ $dll = '__DLL_PATH__'
 Add-Type -Path $dll
 $computer = New-Object LibreHardwareMonitor.Hardware.Computer
 $computer.IsCpuEnabled = $true
+$computer.IsMotherboardEnabled = $true
 $computer.Open()
+Start-Sleep -Milliseconds 200
 
 function Get-ClockLines([object]$hardware) {
     try { $hardware.Update() } catch { }
@@ -2147,21 +2147,22 @@ function Get-ClockLines([object]$hardware) {
         try {
             if ($sensor.SensorType -eq [LibreHardwareMonitor.Hardware.SensorType]::Clock) {
                 $name = [string]$sensor.Name
-                $kind = $null
                 $index = $null
-                if ($name -match '^(P-Core|E-Core)\s*#\s*(\d+)$') {
-                    $kind = if ($matches[1] -eq 'P-Core') { 'P' } else { 'E' }
+                $kind = $null
+                if ($name -match '^(P|E)\s*-?\s*Core\s*#\s*(\d+)$') {
+                    $kind = [string]$matches[1]
                     $index = [int]$matches[2]
                 }
                 elseif ($name -match '^(?:CPU\s*)?Core\s*#\s*(\d+)$') {
                     $kind = 'normal'
                     $index = [int]$matches[1]
                 }
-                if ($kind -and $null -ne $sensor.Value) {
+                if ($null -ne $index -and $null -ne $sensor.Value) {
                     $value = [double]$sensor.Value
                     if ($value -gt 0) {
                         $group = [string]$hardware.Name
-                        Write-Output (("{0}|{1}|{2}|{3}|{4:0.##}" -f $kind, $group, $name, $index, $value))
+                        # Formato: group|sensor_name|kind|index|value
+                        Write-Output (("{0}|{1}|{2}|{3}|{4:0.##}" -f $group, $name, $kind, $index, $value))
                     }
                 }
             }
@@ -2175,6 +2176,16 @@ function Get-ClockLines([object]$hardware) {
 Write-Output '__READY__'
 while (($cmd = [Console]::In.ReadLine()) -ne $null) {
     if ($cmd -eq 'READ') {
+        # Warm-up extra: alguns drivers demoram a popular valores de clock.
+        for ($i = 0; $i -lt 2; $i++) {
+            foreach ($hardware in $computer.Hardware) {
+                try { $hardware.Update() } catch { }
+                foreach ($sub in $hardware.SubHardware) {
+                    try { $sub.Update() } catch { }
+                }
+            }
+            Start-Sleep -Milliseconds 80
+        }
         foreach ($hardware in $computer.Hardware) {
             Get-ClockLines -hardware $hardware
         }
@@ -2324,10 +2335,26 @@ class CpuClockReader:
         self._base_mhz = self._get_base_mhz()
         base_dir = os.path.dirname(os.path.abspath(__file__))
         dll_path = os.path.join(base_dir, 'assets', 'LibreHardwareMonitor', 'LibreHardwareMonitorLib.dll')
-        self._lhm_bridge = LhmClockBridge(dll_path)
+        self._dll_path = dll_path
+        self._lhm_bridge = None  # Lazy init
+        self._lhm_failed = False
+        self._lhm_bootstrapped = False
+        self._lhm_http_status = 'init'
+        self._lhm_http_error = None
         self._init_pdh()
-        # Primeira leitura precisa de intervalo mínimo entre coletas
         self._warmed_up = False
+
+    def _ensure_lhm(self):
+        """Inicializa o LHM bridge sob demanda."""
+        if self._lhm_bridge is not None or self._lhm_failed:
+            return self._lhm_bridge
+        try:
+            self._lhm_bridge = LhmClockBridge(self._dll_path)
+            return self._lhm_bridge
+        except Exception:
+            self._lhm_failed = True
+            self._lhm_bridge = None
+            return None
 
     def _get_base_mhz(self):
         """Base clock do CPU (do registry ou psutil)."""
@@ -2468,43 +2495,155 @@ class CpuClockReader:
         return None
 
     def _collect_lhm(self):
-        """Lê os clocks do LibreHardwareMonitor diretamente da DLL interna."""
+        """Lê apenas os clocks do LibreHardwareMonitor, sem tentar classificar tipo de núcleo."""
+        bridge = self._ensure_lhm()
+        if bridge is None:
+            print("[DEBUG] LHM bridge não inicializado!")
+            return []
         try:
-            raw_lines = self._lhm_bridge.read()
-        except Exception:
+            raw_lines = bridge.read()
+        except Exception as e:
+            print(f"[DEBUG] ERRO ao ler sensores do LHM: {e}")
             return []
 
+        # Se o LHM DLL ainda não entrega clocks, tenta inicializar o LHM.exe
+        # em modo oculto para forçar drivers/sensores e re-tentar uma vez.
+        if (not raw_lines) and not self._lhm_bootstrapped:
+            self._lhm_bootstrapped = True
+            try:
+                if ensure_lhm_running(wait_for_web=False):
+                    time.sleep(1.0)
+                    raw_lines = bridge.read()
+            except Exception:
+                pass
+
+        # Fallback via web server do LHM (data.json) se DLL continuar sem valores.
+        if not raw_lines:
+            http_entries = self._collect_lhm_http()
+            if http_entries:
+                return http_entries
+
+        debug_lhm = str(os.getenv('APPEX_DEBUG_LHM', '') or '').strip().lower() in ('1', 'true', 'yes', 'on')
+        if debug_lhm:
+            print("[DEBUG] --- LHM RAW LINES ---")
+            print(repr(raw_lines))
+
         entries = []
-
         for line in raw_lines:
-            parts = [part.strip() for part in line.split('|', 4)]
-            if len(parts) != 5:
+            if debug_lhm:
+                print(f"[DEBUG] LHM LINE: {line}")
+            # LhmClockBridge escreve: group|sensor_name|index|value
+            # (sem campo extra). Mantemos tolerância pra formatos antigos.
+            parts = [part.strip() for part in line.split('|')]
+            if len(parts) < 4:
                 continue
-
-            core_type, group_label, sensor_label, index_text, value_text = parts
-            if core_type not in ('P', 'E', 'normal'):
-                continue
-
+            # Não importa o tipo pra detectar híbrido, mas podemos carregar um "kind" opcional
+            # pra selecionar clock P/E quando disponível.
+            kind = None
+            if len(parts) >= 5 and str(parts[2]).strip().upper() in ('P', 'E', 'NORMAL'):
+                group_label, sensor_label, kind_text, index_text, value_text = parts[:5]
+                kind = str(kind_text).strip().upper()
+            elif len(parts) >= 5:
+                # Compat: alguns builds antigos tinham um campo extra na frente
+                _, group_label, sensor_label, index_text, value_text = parts[:5]
+            else:
+                group_label, sensor_label, index_text, value_text = parts[:4]
             try:
                 core_index = int(index_text)
             except Exception:
                 core_index = 9999
-
             value_mhz = self._parse_lhm_float(value_text)
             if value_mhz is None or value_mhz <= 0:
                 continue
-
             entries.append({
                 'group': group_label,
                 'path': f'{group_label} / {sensor_label}'.strip(' /'),
                 'label': sensor_label or value_text,
+                'kind': kind,
+                'mhz': float(value_mhz),
                 'value': f'{value_mhz:.2f} MHz',
-                'type': core_type,
                 'core_index': core_index,
+                # Não define 'type' aqui!
             })
-
         if not entries:
+            if debug_lhm:
+                print("[DEBUG] Nenhum clock válido encontrado nas linhas do LHM!")
             return []
+        return entries
+
+    def _collect_lhm_http(self):
+        """Lê clocks via web server do LibreHardwareMonitor (data.json)."""
+        def _try_fetch():
+            import urllib.request
+            with urllib.request.urlopen('http://127.0.0.1:8085/data.json', timeout=0.8) as r:
+                raw = r.read().decode('utf-8', errors='ignore')
+            return json.loads(raw)
+
+        try:
+            data = _try_fetch()
+            self._lhm_http_status = 'web_ok'
+            self._lhm_http_error = None
+        except Exception:
+            # Tenta subir o LHM.exe oculto e aguardar o web server.
+            try:
+                if ensure_lhm_running(wait_for_web=True):
+                    data = _try_fetch()
+                    self._lhm_http_status = 'web_ok'
+                    self._lhm_http_error = None
+                else:
+                    self._lhm_http_status = 'web_unreachable'
+                    return []
+            except Exception as exc:
+                self._lhm_http_status = 'web_error'
+                self._lhm_http_error = str(exc)
+                return []
+
+        entries = []
+
+        def _walk(node, path):
+            if not isinstance(node, dict):
+                return
+            text = str(node.get('Text', '') or '')
+            node_type = str(node.get('Type', '') or '')
+            value = node.get('Value', '')
+            next_path = path + ([text] if text else [])
+
+            if node_type.lower() == 'clock' and value:
+                name = text
+                kind = None
+                index = None
+                m = re.match(r'^(P|E)\s*-?\s*Core\s*#\s*(\d+)$', name, re.I)
+                if m:
+                    kind = m.group(1).upper()
+                    index = int(m.group(2))
+                else:
+                    m = re.match(r'^(?:CPU\s*)?Core\s*#\s*(\d+)$', name, re.I)
+                    if m:
+                        kind = 'NORMAL'
+                        index = int(m.group(1))
+                if index is None:
+                    index = 9999
+                value_mhz = self._parse_lhm_float(value)
+                if value_mhz and value_mhz > 0:
+                    group_label = next_path[0] if next_path else ''
+                    entries.append({
+                        'group': group_label,
+                        'path': ' / '.join(next_path).strip(' /'),
+                        'label': name or str(value),
+                        'kind': kind,
+                        'mhz': float(value_mhz),
+                        'value': f'{value_mhz:.2f} MHz',
+                        'core_index': int(index),
+                    })
+
+            children = node.get('Children') or []
+            if isinstance(children, list):
+                for child in children:
+                    _walk(child, next_path)
+
+        _walk(data, [])
+        if not entries:
+            self._lhm_http_status = 'no_clock_values'
         return entries
 
     def force_recheck_lhm(self):
@@ -2516,105 +2655,212 @@ class CpuClockReader:
             pass
 
     def read(self):
-        """Retorna dict com os sensores de clock brutos expostos pelo LHM."""
-        lhm_entries = self._collect_lhm()
+        """Retorna clocks usando LHM (preferencial) com fallback PDH.
+
+        - Em CPUs híbridas: tenta escolher 1 clock P e 1 clock E.
+        - Em CPUs não híbridas: escolhe 1 clock (melhor/maior).
+        """
+        lhm_entries = sorted(
+            self._collect_lhm(),
+            key=lambda item: (int(item.get('core_index', 9999)), str(item.get('label', '')))
+        )
+        debug_lhm = str(os.getenv('APPEX_DEBUG_LHM', '') or '').strip().lower() in ('1', 'true', 'yes', 'on')
+        if debug_lhm:
+            print('\n[DEBUG] --- SENSORES DE CLOCK LIDOS DO LHM ---')
+            for entry in lhm_entries:
+                print(entry)
+            print('[DEBUG] Topology:', getattr(self, '_topology', None))
+
+        # Usa topologia real do sistema
+        topo = getattr(self, '_topology', None)
+        if not topo or not getattr(topo, 'cores', None):
+            return {
+                'cores': [],
+                'best': None,
+                'hybrid': False,
+                'source': 'LHM',
+                'lhm_status': self._lhm_http_status,
+                'lhm_error': self._lhm_http_error,
+            }
+
+        is_hybrid = bool(
+            getattr(topo, 'hybrid', False)
+            and any(str(core.get('type', '')).upper() == 'P' for core in topo.cores)
+            and any(str(core.get('type', '')).upper() == 'E' for core in topo.cores)
+        )
+
+        # Se LHM trouxe "kind" (P/E), dá pra selecionar direto sem mapear índice físico.
         if lhm_entries:
-            def _pick_lhm_entry(target_type: str, target_index: int = 0):
-                target_type = str(target_type or '').upper()
-                candidates = [
-                    e for e in lhm_entries
-                    if str(e.get('type', '') or '').upper() == target_type
-                ]
-                if not candidates:
-                    return None
+            if is_hybrid and any((entry.get('kind') in ('P', 'E')) for entry in lhm_entries):
+                p_best = max((e for e in lhm_entries if e.get('kind') == 'P'), key=lambda item: float(item.get('mhz') or 0.0), default=None)
+                e_best = max((e for e in lhm_entries if e.get('kind') == 'E'), key=lambda item: float(item.get('mhz') or 0.0), default=None)
+                cores_out = []
+                if p_best and float(p_best.get('mhz') or 0.0) > 0:
+                    cores_out.append({'idx': 0, 'type': 'P', 'mhz': float(p_best['mhz']), 'label': p_best.get('label', ''), 'group': p_best.get('group', ''), 'path': p_best.get('path', ''), 'value': p_best.get('value', '')})
+                if e_best and float(e_best.get('mhz') or 0.0) > 0:
+                    cores_out.append({'idx': 0, 'type': 'E', 'mhz': float(e_best['mhz']), 'label': e_best.get('label', ''), 'group': e_best.get('group', ''), 'path': e_best.get('path', ''), 'value': e_best.get('value', '')})
+                best_any = max(lhm_entries, key=lambda item: float(item.get('mhz') or 0.0)) if lhm_entries else None
+                best_core = None
+                if best_any and float(best_any.get('mhz') or 0.0) > 0:
+                    best_core = {'idx': 0, 'type': str(best_any.get('kind') or 'normal'), 'mhz': float(best_any.get('mhz') or 0.0), 'label': best_any.get('label', ''), 'group': best_any.get('group', ''), 'path': best_any.get('path', ''), 'value': best_any.get('value', '')}
+                if cores_out:
+                    return {
+                        'cores': cores_out,
+                        'best': best_core,
+                        'hybrid': True,
+                        'source': 'LHM',
+                        'lhm_status': self._lhm_http_status,
+                        'lhm_error': self._lhm_http_error,
+                    }
 
-                exact = [
-                    e for e in candidates
-                    if self._as_int(e.get('core_index', 9999), 9999) == target_index
-                ]
-                pool = exact if exact else candidates
+            # LHM sem kind: tenta casar por índice/fallback por ordem
+            # (mantém o comportamento anterior)
 
-                def _sort_key(entry):
-                    return (
-                        self._as_int(entry.get('core_index', 9999), 9999),
-                        self._parse_lhm_float(entry.get('value')) or 0.0,
-                    )
+        # Casamento preferencial por índice do LHM (Core #N) com idx físico da topologia.
+        # Se não bater (ex.: LHM retorna mais/menos entradas), faz fallback por ordem.
+        merged_cores = []
+        entry_by_index = {}
+        for entry in lhm_entries:
+            try:
+                entry_by_index[int(entry.get('core_index', 9999))] = entry
+            except Exception:
+                continue
 
-                return sorted(pool, key=_sort_key)[0]
+        used_entries = set()
+        for core in topo.cores:
+            entry = None
+            try:
+                entry = entry_by_index.get(int(core.get('idx', -1)))
+            except Exception:
+                entry = None
+            if entry is None:
+                continue
+            used_entries.add(id(entry))
 
-            cores_out = []
-
-            if any(str(e.get('type', '') or '').upper() in ('P', 'E') for e in lhm_entries):
-                p0 = _pick_lhm_entry('P', 0)
-                e0 = _pick_lhm_entry('E', 0)
-                for entry in (p0, e0):
-                    if entry:
-                        cores_out.append({
-                            'group': entry.get('group', ''),
-                            'path': entry.get('path', ''),
-                            'label': entry.get('label', ''),
-                            'value': entry.get('value', ''),
-                            'type': entry.get('type', 'normal'),
-                            'core_index': self._as_int(entry.get('core_index', 0), 0),
-                        })
-            else:
-                n0 = _pick_lhm_entry('normal', 1)
-                if not n0 and lhm_entries:
-                    n0 = lhm_entries[0]
-                if n0:
-                    cores_out.append({
-                        'group': n0.get('group', ''),
-                        'path': n0.get('path', ''),
-                        'label': n0.get('label', ''),
-                        'value': n0.get('value', ''),
-                        'type': n0.get('type', 'normal'),
-                        'core_index': self._as_int(n0.get('core_index', 0), 0),
-                    })
-
-            if cores_out:
-                return {
-                    'cores': cores_out,
-                    'best': None,
-                    'hybrid': any((c.get('type') in ('P', 'E')) for c in cores_out),
-                    'source': 'LHM',
-                }
-
-        pdh_clocks = self._collect_pdh()  # {logical_idx: mhz}
-
-        cores_out = []
-        for c in self._topology.cores:
-            # Clock do núcleo físico = máximo entre seus processadores lógicos
-            mhz = 0.0
-            for lp in c.get('logical_procs', []):
-                v = pdh_clocks.get(lp)
-                if v and v > mhz:
-                    mhz = v
+            out = dict(core)
+            mhz = float(entry.get('mhz') or 0.0) if isinstance(entry.get('mhz'), (int, float)) else 0.0
             if mhz <= 0:
-                # Sem dados PDH — usa base clock como fallback
-                mhz = self._base_mhz
-            cores_out.append({
-                'idx': c['idx'],
-                'type': c['type'],
-                'mhz': mhz,
-            })
+                try:
+                    mhz = float(str(entry.get('value', '')).replace(' MHz', '').replace(',', '.'))
+                except Exception:
+                    mhz = 0.0
+            if mhz <= 0:
+                continue
+            out['mhz'] = mhz
+            out['value'] = entry.get('value', '')
+            out['label'] = entry.get('label', '')
+            out['group'] = entry.get('group', '')
+            out['path'] = entry.get('path', '')
+            merged_cores.append(out)
 
-        if not cores_out:
-            return {'cores': [], 'best': None, 'hybrid': False}
+        if not merged_cores and topo.cores and lhm_entries:
+            for core, entry in zip(topo.cores, lhm_entries):
+                out = dict(core)
+                try:
+                    mhz = float(str(entry.get('value', '')).replace(' MHz', '').replace(',', '.'))
+                except Exception:
+                    mhz = 0.0
+                if mhz <= 0:
+                    continue
+                out['mhz'] = mhz
+                out['value'] = entry.get('value', '')
+                out['label'] = entry.get('label', '')
+                out['group'] = entry.get('group', '')
+                out['path'] = entry.get('path', '')
+                merged_cores.append(out)
 
-        # Ordena: P primeiro, depois E, depois normal; por idx crescente
-        type_order = {'P': 0, 'E': 1, 'normal': 2}
-        cores_out.sort(key=lambda c: (type_order.get(c['type'], 3), c['idx']))
+        selected_cores = []
+        if is_hybrid:
+            p_cores = [core for core in merged_cores if str(core.get('type', '')).upper() == 'P']
+            e_cores = [core for core in merged_cores if str(core.get('type', '')).upper() == 'E']
+            if p_cores:
+                selected_cores.append(max(p_cores, key=lambda item: float(item.get('mhz') or 0.0)))
+            if e_cores:
+                selected_cores.append(max(e_cores, key=lambda item: float(item.get('mhz') or 0.0)))
+        else:
+            if merged_cores:
+                selected_cores.append(max(merged_cores, key=lambda item: float(item.get('mhz') or 0.0)))
 
-        best = max(cores_out, key=lambda c: c['mhz'])
+        best_core = max(merged_cores, key=lambda item: float(item.get('mhz') or 0.0)) if merged_cores else None
+
+        if selected_cores:
+            return {
+                'cores': selected_cores,
+                'best': best_core,
+                'hybrid': is_hybrid,
+                'source': 'LHM',
+            }
+
+        # Em CPUs híbridas, evita fallback PDH (pode inflar E-core).
+        if is_hybrid:
+            return {
+                'cores': [],
+                'best': None,
+                'hybrid': True,
+                'source': 'LHM',
+                'lhm_status': self._lhm_http_status,
+                'lhm_error': self._lhm_http_error,
+            }
+
+        # Fallback: PDH (sempre retorna algo quando counters estão disponíveis)
+        pdh = self._collect_pdh()
+        if not pdh:
+            return {
+                'cores': [],
+                'best': None,
+                'hybrid': is_hybrid,
+                'source': 'PDH',
+                'lhm_status': self._lhm_http_status,
+                'lhm_error': self._lhm_http_error,
+            }
+
+        merged = []
+        for core in topo.cores:
+            logicals = core.get('logical_procs') or []
+            values = [float(pdh.get(int(lp), 0.0) or 0.0) for lp in logicals]
+            values = [v for v in values if v > 0]
+            if not values:
+                continue
+            mhz = max(values)
+            out = dict(core)
+            out['mhz'] = mhz
+            out['value'] = f"{mhz:.2f} MHz"
+            out['label'] = out.get('type', 'normal')
+            merged.append(out)
+
+        if not merged:
+            return {
+                'cores': [],
+                'best': None,
+                'hybrid': is_hybrid,
+                'source': 'PDH',
+                'lhm_status': self._lhm_http_status,
+                'lhm_error': self._lhm_http_error,
+            }
+
+        selected = []
+        if is_hybrid:
+            p_list = [c for c in merged if str(c.get('type', '')).upper() == 'P']
+            e_list = [c for c in merged if str(c.get('type', '')).upper() == 'E']
+            if p_list:
+                selected.append(max(p_list, key=lambda item: float(item.get('mhz') or 0.0)))
+            if e_list:
+                selected.append(max(e_list, key=lambda item: float(item.get('mhz') or 0.0)))
+        else:
+            selected.append(max(merged, key=lambda item: float(item.get('mhz') or 0.0)))
+
+        best = max(merged, key=lambda item: float(item.get('mhz') or 0.0))
         return {
-            'cores': cores_out,
+            'cores': selected,
             'best': best,
-            'hybrid': self._topology.hybrid,
-            'source': 'psutil',
+            'hybrid': is_hybrid,
+            'source': 'PDH',
+            'lhm_status': self._lhm_http_status,
+            'lhm_error': self._lhm_http_error,
         }
 
 
-def _DEPRECATED_ensure_lhm_running():
+def _DEPRECATED_ensure_lhm_running(wait_for_web=True):
     """Inicia o LibreHardwareMonitor bundled com web server habilitado.
 
         - Grava config ao lado do executável em LibreHardwareMonitor.exe.config
@@ -2624,13 +2870,36 @@ def _DEPRECATED_ensure_lhm_running():
     """
     try:
         import urllib.request
-        # Já rodando?
-        try:
-            with urllib.request.urlopen('http://127.0.0.1:8085/data.json', timeout=0.3) as r:
-                if r.status == 200:
-                    return True
-        except Exception:
-            pass
+        def _web_ok():
+            try:
+                with urllib.request.urlopen('http://127.0.0.1:8085/data.json', timeout=0.3) as r:
+                    return r.status == 200
+            except Exception:
+                return False
+
+        def _is_lhm_running():
+            try:
+                if PSUTIL_OK:
+                    for p in psutil.process_iter(['name']):
+                        name = (p.info.get('name') or '').lower()
+                        if name == 'librehardwaremonitor.exe':
+                            return True
+                    return False
+            except Exception:
+                pass
+            try:
+                r = subprocess.run(
+                    ['tasklist', '/FI', 'IMAGENAME eq LibreHardwareMonitor.exe'],
+                    capture_output=True, text=True, timeout=3
+                )
+                out = (r.stdout or '').lower()
+                return 'librehardwaremonitor.exe' in out
+            except Exception:
+                return False
+
+        # Já rodando com web server ativo?
+        if _web_ok():
+            return True
 
         # Localiza o executável
         base_dir = os.path.dirname(os.path.abspath(__file__))
@@ -2675,17 +2944,32 @@ def _DEPRECATED_ensure_lhm_running():
             except Exception:
                 pass
 
+        running = _is_lhm_running()
+        if running and not needs_write:
+            # Se já está rodando, apenas aguarda o web server se solicitado.
+            if _web_ok():
+                return True
+            if not wait_for_web:
+                return False
+            import time
+            for _ in range(25):
+                time.sleep(0.2)
+                if _web_ok():
+                    return True
+            return False
+
         # Se já houver uma instância antiga do LHM aberta sem web server,
         # derruba a instância para forçar a leitura da nova config.
-        try:
-            subprocess.run(
-                ['taskkill', '/F', '/IM', 'LibreHardwareMonitor.exe', '/T'],
-                capture_output=True,
-                text=True,
-                timeout=8,
-            )
-        except Exception:
-            pass
+        if running:
+            try:
+                subprocess.run(
+                    ['taskkill', '/F', '/IM', 'LibreHardwareMonitor.exe', '/T'],
+                    capture_output=True,
+                    text=True,
+                    timeout=8,
+                )
+            except Exception:
+                pass
 
         # Lança LHM primeiro no mesmo contexto do app (sem UAC). Se o Windows
         # exigir elevação (winerror 740), faz fallback para runas.
@@ -2723,22 +3007,24 @@ def _DEPRECATED_ensure_lhm_running():
             return False
 
         # Aguarda o LHM subir o web server (até ~5s)
-        import time
-        for _ in range(25):
-            time.sleep(0.2)
-            try:
-                with urllib.request.urlopen('http://127.0.0.1:8085/data.json', timeout=0.3) as r:
-                    if r.status == 200:
-                        return True
-            except Exception:
-                continue
+        if wait_for_web:
+            import time
+            for _ in range(25):
+                time.sleep(0.2)
+                try:
+                    with urllib.request.urlopen('http://127.0.0.1:8085/data.json', timeout=0.3) as r:
+                        if r.status == 200:
+                            return True
+                except Exception:
+                    continue
         return False
     except Exception:
         return False
 
 
-def ensure_lhm_running():
-    return False
+def ensure_lhm_running(wait_for_web=False):
+    """Inicia o LibreHardwareMonitor em modo oculto (sem UI) se necessário."""
+    return _DEPRECATED_ensure_lhm_running(wait_for_web=wait_for_web)
 
 
 class LiveHardwareWorker(QThread):
@@ -2748,7 +3034,7 @@ class LiveHardwareWorker(QThread):
     LibreHardwareMonitor (HTTP, dinâmico real por núcleo) e faz fallback
     para psutil.cpu_freq quando LHM não está disponível.
     """
-    update_signal = pyqtSignal(dict)
+    update_signal = Signal(dict)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -2762,6 +3048,15 @@ class LiveHardwareWorker(QThread):
         self._last_ram_free = "—"
         self._last_latency = {}
         self._clock_reader = CpuClockReader()
+        topo = getattr(self._clock_reader, '_topology', None)
+        self._cpu_has_pe = bool(
+            topo
+            and getattr(topo, 'hybrid', False)
+            and any(str(core.get('type', '')).upper() == 'P' for core in getattr(topo, 'cores', []))
+            and any(str(core.get('type', '')).upper() == 'E' for core in getattr(topo, 'cores', []))
+        )
+        self._lhm_started = False
+        self._lhm_retry_tick = 0
 
     def stop(self):
         self._running = False
@@ -2770,92 +3065,82 @@ class LiveHardwareWorker(QThread):
         """Força nova checagem de LHM (após auto-launch)."""
         self._clock_reader.force_recheck_lhm()
 
-    def _collect_latency_metrics(self):
-        """Coleta telemetria de latência com a mesma base usada pelo card de input lag."""
-        ps_script = (
-            "$perf = Get-CimInstance Win32_PerfFormattedData_Counters_ProcessorInformation | "
-            "        Where-Object {$_.Name -eq '_Total'} | "
-            "        Select-Object -First 1 PercentProcessorPerformance,PercentProcessorUtility; "
-            "$kernel = Get-CimInstance Win32_PerfFormattedData_PerfOS_Processor | "
-            "          Where-Object {$_.Name -eq '_Total'} | "
-            "          Select-Object -First 1 PercentDPCTime,PercentInterruptTime,DPCRate,InterruptsPersec; "
-            "$sys = Get-CimInstance Win32_PerfFormattedData_PerfOS_System | "
-            "       Select-Object -First 1 ProcessorQueueLength,ContextSwitchesPersec; "
-            "[PSCustomObject]@{ "
-            "  CpuUsePct = [double]$perf.PercentProcessorUtility; "
-            "  DpcPct = [double]$kernel.PercentDPCTime; "
-            "  InterruptPct = [double]$kernel.PercentInterruptTime; "
-            "  DpcRate = [double]$kernel.DPCRate; "
-            "  IrqRate = [double]$kernel.InterruptsPersec; "
-            "  QueueLen = [double]$sys.ProcessorQueueLength; "
-            "  CtxSwitch = [double]$sys.ContextSwitchesPersec "
-            "} | ConvertTo-Json -Compress"
-        )
-        try:
-            result = subprocess.run(
-                ['powershell', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', ps_script],
-                capture_output=True, text=True, timeout=3
-            )
-            raw = (result.stdout or '').strip()
-            if not raw:
-                return {}
-            data = json.loads(raw)
-            return data if isinstance(data, dict) else {}
-        except Exception:
-            return {}
-
     def run(self):
+        import time as _time
+
+        # Em CPU híbrida, tenta iniciar o LHM oculto sem travar a UI.
+        if self._cpu_has_pe and not self._lhm_started:
+            self._lhm_started = True
+            try:
+                if ensure_lhm_running(wait_for_web=True):
+                    self._clock_reader.force_recheck_lhm()
+            except Exception:
+                pass
+
         while self._running:
-            data = {}
+            # Não pode emitir cpu_hybrid como False por omissão, senão a UI
+            # volta pro modo "normal" e parece que a detecção regrediu.
+            payload = {'cpu_hybrid': self._cpu_has_pe}
+            try:
+                reading = self._clock_reader.read() or {}
+            except Exception:
+                reading = {}
 
-            # Clock por núcleo (200ms)
-            reading = self._clock_reader.read()
-            if reading['cores']:
-                data['cores'] = reading['cores']
-                data['best_core'] = reading['best']
-                data['cpu_clock_source'] = reading['source']
-                data['cpu_hybrid'] = reading['hybrid']
+            # Se ainda sem clocks e CPU hibrida, tenta re-ativar LHM a cada ~5s.
+            if self._cpu_has_pe and not reading.get('cores'):
+                self._lhm_retry_tick += 1
+                if self._lhm_retry_tick >= 9:
+                    self._lhm_retry_tick = 0
+                    try:
+                        if ensure_lhm_running(wait_for_web=True):
+                            self._clock_reader.force_recheck_lhm()
+                    except Exception:
+                        pass
 
-                # Mantém campos legados pra compatibilidade
-                best = reading['best']
-                if best:
-                    mhz = best['mhz']
-                    if mhz >= 1000:
-                        data['cpu_clock'] = f"{mhz / 1000:.2f} GHz"
-                    else:
-                        data['cpu_clock'] = f"{mhz:.0f} MHz"
-                    data['cpu_clock_core'] = best['idx']
-                    data['cpu_clock_mhz'] = mhz
+            # Sempre propaga estado e fonte, mesmo sem cores.
+            if 'hybrid' in reading:
+                payload['cpu_hybrid'] = bool(reading.get('hybrid', False))
+            if 'source' in reading:
+                payload['cpu_clock_source'] = reading.get('source', 'LHM')
 
-            # Uso/RAM (a cada ~2s — cpu_percent bloqueante seria caro em 200ms)
-            if PSUTIL_OK and self._slow_tick <= 0:
-                try:
-                    # interval=None usa o delta desde a última chamada (não bloqueia)
-                    self._last_cpu_usage = f"{psutil.cpu_percent(interval=None):.1f}%"
+            cores = reading.get('cores') or []
+            if cores:
+                payload['cores'] = cores
+
+                if reading.get('best'):
+                    best = reading['best']
+                    mhz = float(best.get('mhz') or 0.0)
+                    if mhz > 0:
+                        payload['cpu_speed'] = f"{mhz:.0f} MHz ({mhz / 1000:.2f} GHz)"
+
+                if payload.get('cpu_hybrid'):
+                    p_clock = None
+                    e_clock = None
+                    for core in cores:
+                        core_type = str(core.get('type', '')).upper()
+                        mhz = float(core.get('mhz') or 0.0)
+                        if mhz <= 0:
+                            continue
+                        if core_type == 'P' and p_clock is None:
+                            p_clock = mhz
+                        elif core_type == 'E' and e_clock is None:
+                            e_clock = mhz
+                    if p_clock is not None:
+                        payload['cpu_p_clock'] = f"{p_clock:.0f} MHz ({p_clock / 1000:.2f} GHz)"
+                    if e_clock is not None:
+                        payload['cpu_e_clock'] = f"{e_clock:.0f} MHz ({e_clock / 1000:.2f} GHz)"
+
+            try:
+                if PSUTIL_OK:
+                    payload['cpu_usage'] = f"{psutil.cpu_percent(interval=None):.0f}%"
                     ram = psutil.virtual_memory()
-                    self._last_ram_used = f"{ram.percent:.1f}%"
-                    self._last_ram_free = f"{ram.available / (1024 ** 3):.1f} GB"
-                except Exception:
-                    pass
-                self._slow_tick = self._slow_tick_interval
-            self._slow_tick -= 1
+                    payload['ram_used'] = f"{ram.used / (1024 ** 3):.1f} GB ({ram.percent:.0f}%)"
+                    payload['ram_free'] = f"{ram.available / (1024 ** 3):.1f} GB livre"
+            except Exception:
+                pass
 
-            data['cpu_usage'] = self._last_cpu_usage
-            data['ram_used'] = self._last_ram_used
-            data['ram_free'] = self._last_ram_free
-
-            self.update_signal.emit(data)
-
-            # Sono interrompível para permitir stop() rápido
-            for _ in range(20):  # 20 * 10ms = 200ms
-                if not self._running:
-                    break
-                self.msleep(10)
-
-
-# ═══════════════════════════════════════════════════════════════════════════════
-# ─── JANELA PRINCIPAL ────────────────────────────────────────────────────────
-# ═══════════════════════════════════════════════════════════════════════════════
+            self.update_signal.emit(payload)
+            _time.sleep(0.6)
 
 class ApexOptimizerWindow(QMainWindow):
     def __init__(self):
@@ -2879,6 +3164,12 @@ class ApexOptimizerWindow(QMainWindow):
         self._driver_worker = None
         self._driver_install_worker = None
         self._install_worker_lock = QMutex()  # Mutex for thread safety
+        self._cpu_topology = CpuTopology()
+        self._cpu_has_pe = bool(
+            getattr(self._cpu_topology, 'hybrid', False)
+            and any(str(core.get('type', '')).upper() == 'P' for core in getattr(self._cpu_topology, 'cores', []))
+            and any(str(core.get('type', '')).upper() == 'E' for core in getattr(self._cpu_topology, 'cores', []))
+        )
 
         # Frameless window com chrome customizada
         self.setWindowFlags(
@@ -2901,6 +3192,10 @@ class ApexOptimizerWindow(QMainWindow):
 
         # Build UI
         self._build_ui()
+
+        # Inicia live monitoring cedo para o clock aparecer
+        # mesmo antes do scan (sem mudar a UX dos cards).
+        QTimer.singleShot(50, self._start_live_monitoring)
 
         # Iniciar scan
         QTimer.singleShot(200, self._start_scan)
@@ -3703,7 +3998,10 @@ class ApexOptimizerWindow(QMainWindow):
             header.setStyleSheet(f"color: {RED2}; background: transparent;")
             cl.addWidget(header)
 
-            value = QLabel("Aguardando scan...")
+            if key in ('clock_cpu', 'clock_p_cores', 'clock_e_cores'):
+                value = QLabel("Aguardando LHM...")
+            else:
+                value = QLabel("Aguardando scan...")
             value.setFont(QFont("Consolas", 11, QFont.Weight.Bold))
             value.setStyleSheet(f"color: {WHITE}; background: transparent;")
             value.setWordWrap(True)
@@ -3714,6 +4012,9 @@ class ApexOptimizerWindow(QMainWindow):
             self._hw_detail_labels[key] = value
             self._analyze_card_order.append(key)
             self._analyze_card_layout.addWidget(card, row, col)
+
+        # Aplica a visibilidade correta antes do scan assíncrono começar.
+        self._update_analyze_clock_cards(self._cpu_has_pe, force=True)
 
         layout.addWidget(self._analyze_card_container)
 
@@ -4387,9 +4688,11 @@ class ApexOptimizerWindow(QMainWindow):
         cpu_usage = data.get('cpu_usage', '?')
         ram_used = data.get('ram_used', '?')
         ram_free = data.get('ram_free', '?')
-        if not isinstance(self._input_lag_live_metrics, dict):
-            self._input_lag_live_metrics = {}
-        self._input_lag_live_metrics.update(dict(data or {}))
+        metrics = getattr(self, '_input_lag_live_metrics', None)
+        if not isinstance(metrics, dict):
+            metrics = {}
+            self._input_lag_live_metrics = metrics
+        metrics.update(dict(data or {}))
 
         # Update dashboard labels
         if 'cpu' in self._hw_value_labels:
@@ -4403,7 +4706,7 @@ class ApexOptimizerWindow(QMainWindow):
         source = data.get('cpu_clock_source', 'none')
         hybrid = data.get('cpu_hybrid', False)
         self._update_analyze_clock_cards(bool(hybrid))
-        if cores and hasattr(self, '_hw_detail_labels'):
+        if hasattr(self, '_hw_detail_labels'):
             self._update_core_clock_grid(cores, source, hybrid)
 
         if 'ram' in self._hw_value_labels:
@@ -4415,8 +4718,9 @@ class ApexOptimizerWindow(QMainWindow):
             self._hw_value_labels['ram'].setText(f"{base} | Uso: {ram_used} | Livre: {ram_free}")
 
         # Update stat cards
-        if 'ram_usage' in self._stat_value_labels:
-            self._stat_value_labels['ram_usage'].setText(f"Uso: {ram_used}")
+        stat_labels = getattr(self, '_stat_value_labels', None)
+        if isinstance(stat_labels, dict) and 'ram_usage' in stat_labels:
+            stat_labels['ram_usage'].setText(f"Uso: {ram_used}")
 
 
     def _update_core_clock_grid(self, cores: list, source: str, hybrid: bool):
@@ -4477,35 +4781,10 @@ class ApexOptimizerWindow(QMainWindow):
                         pass
             return 9999
 
-        def _entry_type(entry: dict) -> str:
-            explicit = str(entry.get('type', '') or '').upper()
-            if explicit in ('P', 'E'):
-                return explicit
-
-            blob = (
-                f"{entry.get('label', '')} "
-                f"{entry.get('group', '')} "
-                f"{entry.get('path', '')}"
-            ).lower()
-            if ('p-core' in blob or 'p core' in blob or 'p-' in blob):
-                return 'P'
-            if ('e-core' in blob or 'e core' in blob or 'e-' in blob):
-                return 'E'
-            return 'N'
-
         def _pick_highest(items: list):
             if not items:
                 return None
             return max(items, key=_entry_mhz)
-
-        def _pick_core_zero(items: list):
-            if not items:
-                return None
-            ordered = sorted(items, key=lambda item: (_entry_core_index(item), _entry_mhz(item)))
-            for item in ordered:
-                if _entry_core_index(item) == 0:
-                    return item
-            return ordered[0] if ordered else None
 
         def _format_clock_value(entry: dict) -> str:
             mhz = _entry_mhz(entry)
@@ -4516,18 +4795,32 @@ class ApexOptimizerWindow(QMainWindow):
                 return f"{mhz:.0f} MHz ({mhz / 1000:.2f} GHz)"
             return f"{mhz:.0f} MHz"
 
+
         selected = []
+        if not cores:
+            # Se não há dados, exibe aviso visível
+            msg = 'Aguardando LHM...' if str(source).upper() == 'LHM' else 'Erro ao ler clocks'
+            if hybrid:
+                if 'clock_p_cores' in self._hw_detail_labels:
+                    self._hw_detail_labels['clock_p_cores'].setText(msg)
+                if 'clock_e_cores' in self._hw_detail_labels:
+                    self._hw_detail_labels['clock_e_cores'].setText(msg)
+            else:
+                if 'clock_cpu' in self._hw_detail_labels:
+                    self._hw_detail_labels['clock_cpu'].setText(msg)
+            return
+
         if hybrid:
-            p_entries = [c for c in cores if _entry_type(c) == 'P']
-            e_entries = [c for c in cores if _entry_type(c) == 'E']
-            top_p = _pick_core_zero(p_entries)
-            top_e = _pick_core_zero(e_entries)
+            p_entries = [c for c in cores if str(c.get('type', '')).upper() == 'P']
+            e_entries = [c for c in cores if str(c.get('type', '')).upper() == 'E']
+            top_p = _pick_highest(p_entries)
+            top_e = _pick_highest(e_entries)
             if top_p:
                 selected.append(('clock_p_cores', 'CLOCK P-CORES', top_p))
             if top_e:
                 selected.append(('clock_e_cores', 'CLOCK E-CORES', top_e))
         else:
-            top_any = _pick_core_zero(cores)
+            top_any = _pick_highest(cores)
             if top_any:
                 selected.append(('clock_cpu', 'CLOCK CPU', top_any))
 
@@ -4600,9 +4893,6 @@ class ApexOptimizerWindow(QMainWindow):
         if mhz >= 1000:
             return f"{mhz:.0f} MHz ({mhz / 1000:.2f} GHz)"
         return f"{mhz:.0f} MHz"
-
-    def _apply_analyze_clock_mode(self, hybrid: bool):
-        return
 
     def _refresh_analyze_card_grid(self, hybrid: bool):
         self._update_analyze_clock_cards(hybrid)
@@ -6293,6 +6583,16 @@ def main():
     # Escape opcional geral: APPEX_NO_AUTO_ELEVATE=1
     # Escape só para debug: APPEX_NO_AUTO_ELEVATE_DEBUG=1
     elevated_flag = '--elevated'
+    force_lhm_elevation = False
+    try:
+        topo = CpuTopology()
+        force_lhm_elevation = bool(
+            getattr(topo, 'hybrid', False)
+            and any(str(core.get('type', '')).upper() == 'P' for core in getattr(topo, 'cores', []))
+            and any(str(core.get('type', '')).upper() == 'E' for core in getattr(topo, 'cores', []))
+        )
+    except Exception:
+        force_lhm_elevation = False
     if (platform.system() == 'Windows'
             and not is_admin()
             and elevated_flag not in sys.argv):
@@ -6300,12 +6600,10 @@ def main():
         no_auto_debug = os.environ.get('APPEX_NO_AUTO_ELEVATE_DEBUG', '').strip().lower()
         debug_mode = _is_debug_session()
         skip_for_debug = debug_mode and no_auto_debug in ('1', 'true', 'yes', 'on')
-        if no_auto not in ('1', 'true', 'yes', 'on') and not skip_for_debug:
+        if (force_lhm_elevation or no_auto not in ('1', 'true', 'yes', 'on')) and not skip_for_debug:
             if relaunch_as_admin():
-                # Em execução de script/debug, evita fechar instantaneamente a
-                # janela atual (comportamento "abre e fecha" no VS Code).
-                if getattr(sys, 'frozen', False):
-                    sys.exit(0)
+                # Após relançar com admin, encerra esta instância.
+                sys.exit(0)
 
     # Remove flag interna para não poluir argv da aplicação.
     if elevated_flag in sys.argv:
@@ -6362,6 +6660,7 @@ def main():
             pass
 
     atexit.register(_cleanup)
+    app.aboutToQuit.connect(_cleanup)
 
     sys.exit(app.exec())
 
@@ -6440,14 +6739,14 @@ def check_requirements():
     missing = []
 
     try:
-        import PyQt6
+        import PySide6
     except ImportError:
-        missing.append('PyQt6')
+        missing.append('PySide6')
 
     try:
-        import PyQt6.QtOpenGLWidgets
+        import PySide6.QtOpenGLWidgets
     except ImportError:
-        missing.append('PyQt6-Qt6')
+        missing.append('PySide6-Qt6')
 
     try:
         import psutil
@@ -6462,7 +6761,7 @@ def check_requirements():
         print(f"\nInstale com:")
         print(f"  pip install {' '.join(missing)}")
         print(f"\nOu instale tudo de uma vez:")
-        print(f"  pip install PyQt6 PyQt6-Qt6 psutil")
+        print(f"  pip install PySide6 PySide6-Qt6 psutil")
         print(f"{'='*50}\n")
 
         # Tentar instalar automaticamente

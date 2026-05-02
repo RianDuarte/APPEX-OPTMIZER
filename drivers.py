@@ -5,7 +5,7 @@ import re
 import os
 import urllib.request
 import subprocess
-from PyQt6.QtCore import QThread, pyqtSignal
+from PySide6.QtCore import QThread, Signal as pyqtSignal
 
 
 # Performance driver database - direct download URLs

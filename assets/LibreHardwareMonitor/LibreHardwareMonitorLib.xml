@@ -2040,6 +2040,22 @@
             ⚠ Important ⚠: When this struct is on the stack, do not let the returned reference outlive the stack frame that defines it.
             </summary>
         </member>
+        <member name="M:Windows.Wdk.__char_32.AsSpan">
+            <summary>
+            Gets this inline array as a span.
+            </summary>
+            <remarks>
+            ⚠ Important ⚠: When this struct is on the stack, do not let the returned span outlive the stack frame that defines it.
+            </remarks>
+        </member>
+        <member name="M:Windows.Wdk.__char_32.AsReadOnlySpan">
+            <summary>
+            Gets this inline array as a span.
+            </summary>
+            <remarks>
+            ⚠ Important ⚠: When this struct is on the stack, do not let the returned span outlive the stack frame that defines it.
+            </remarks>
+        </member>
         <member name="M:Windows.Wdk.__char_32.ToString(System.Int32)">
             <summary>
             Copies the fixed array to a new string up to the specified length regardless of whether there are null terminating characters.
@@ -2110,11 +2126,59 @@
         <member name="P:Windows.Wdk.Graphics.Direct3D.__D3DKMT_QUERYSTATISTICS_COUNTER_5.Length">
             <summary>The length of the inline array.</summary>
         </member>
+        <member name="M:Windows.Wdk.Graphics.Direct3D.__D3DKMT_QUERYSTATISTICS_COUNTER_5.AsSpan">
+            <summary>
+            Gets this inline array as a span.
+            </summary>
+            <remarks>
+            ⚠ Important ⚠: When this struct is on the stack, do not let the returned span outlive the stack frame that defines it.
+            </remarks>
+        </member>
+        <member name="M:Windows.Wdk.Graphics.Direct3D.__D3DKMT_QUERYSTATISTICS_COUNTER_5.AsReadOnlySpan">
+            <summary>
+            Gets this inline array as a span.
+            </summary>
+            <remarks>
+            ⚠ Important ⚠: When this struct is on the stack, do not let the returned span outlive the stack frame that defines it.
+            </remarks>
+        </member>
         <member name="P:Windows.Wdk.Graphics.Direct3D.__D3DKMT_QUERYSTATISTICS_DMA_PACKET_TYPE_INFORMATION_4.Length">
             <summary>The length of the inline array.</summary>
         </member>
+        <member name="M:Windows.Wdk.Graphics.Direct3D.__D3DKMT_QUERYSTATISTICS_DMA_PACKET_TYPE_INFORMATION_4.AsSpan">
+            <summary>
+            Gets this inline array as a span.
+            </summary>
+            <remarks>
+            ⚠ Important ⚠: When this struct is on the stack, do not let the returned span outlive the stack frame that defines it.
+            </remarks>
+        </member>
+        <member name="M:Windows.Wdk.Graphics.Direct3D.__D3DKMT_QUERYSTATISTICS_DMA_PACKET_TYPE_INFORMATION_4.AsReadOnlySpan">
+            <summary>
+            Gets this inline array as a span.
+            </summary>
+            <remarks>
+            ⚠ Important ⚠: When this struct is on the stack, do not let the returned span outlive the stack frame that defines it.
+            </remarks>
+        </member>
         <member name="P:Windows.Wdk.Graphics.Direct3D.__D3DKMT_QUERYSTATISTICS_QUEUE_PACKET_TYPE_INFORMATION_8.Length">
             <summary>The length of the inline array.</summary>
+        </member>
+        <member name="M:Windows.Wdk.Graphics.Direct3D.__D3DKMT_QUERYSTATISTICS_QUEUE_PACKET_TYPE_INFORMATION_8.AsSpan">
+            <summary>
+            Gets this inline array as a span.
+            </summary>
+            <remarks>
+            ⚠ Important ⚠: When this struct is on the stack, do not let the returned span outlive the stack frame that defines it.
+            </remarks>
+        </member>
+        <member name="M:Windows.Wdk.Graphics.Direct3D.__D3DKMT_QUERYSTATISTICS_QUEUE_PACKET_TYPE_INFORMATION_8.AsReadOnlySpan">
+            <summary>
+            Gets this inline array as a span.
+            </summary>
+            <remarks>
+            ⚠ Important ⚠: When this struct is on the stack, do not let the returned span outlive the stack frame that defines it.
+            </remarks>
         </member>
         <member name="P:Windows.Wdk.Graphics.Direct3D.D3DKMT_QUERYSTATISTICS_SEGMENT_INFORMATION._PowerFlags_e__Struct.PreservedDuringStandby">
             <summary>Gets or sets bit 0 in the <see cref="F:Windows.Wdk.Graphics.Direct3D.D3DKMT_QUERYSTATISTICS_SEGMENT_INFORMATION._PowerFlags_e__Struct._bitfield" /> field.</summary>
@@ -2213,6 +2277,22 @@
             ⚠ Important ⚠: When this struct is on the stack, do not let the returned reference outlive the stack frame that defines it.
             </summary>
         </member>
+        <member name="M:Windows.Wdk.__uint_16.AsSpan">
+            <summary>
+            Gets this inline array as a span.
+            </summary>
+            <remarks>
+            ⚠ Important ⚠: When this struct is on the stack, do not let the returned span outlive the stack frame that defines it.
+            </remarks>
+        </member>
+        <member name="M:Windows.Wdk.__uint_16.AsReadOnlySpan">
+            <summary>
+            Gets this inline array as a span.
+            </summary>
+            <remarks>
+            ⚠ Important ⚠: When this struct is on the stack, do not let the returned span outlive the stack frame that defines it.
+            </remarks>
+        </member>
         <member name="P:Windows.Wdk.__uint_3.Length">
             <summary>The length of the inline array.</summary>
         </member>
@@ -2221,6 +2301,22 @@
             Gets a ref to an individual element of the inline array.
             ⚠ Important ⚠: When this struct is on the stack, do not let the returned reference outlive the stack frame that defines it.
             </summary>
+        </member>
+        <member name="M:Windows.Wdk.__uint_3.AsSpan">
+            <summary>
+            Gets this inline array as a span.
+            </summary>
+            <remarks>
+            ⚠ Important ⚠: When this struct is on the stack, do not let the returned span outlive the stack frame that defines it.
+            </remarks>
+        </member>
+        <member name="M:Windows.Wdk.__uint_3.AsReadOnlySpan">
+            <summary>
+            Gets this inline array as a span.
+            </summary>
+            <remarks>
+            ⚠ Important ⚠: When this struct is on the stack, do not let the returned span outlive the stack frame that defines it.
+            </remarks>
         </member>
         <member name="P:Windows.Wdk.__ulong_7.Length">
             <summary>The length of the inline array.</summary>
@@ -2231,6 +2327,22 @@
             ⚠ Important ⚠: When this struct is on the stack, do not let the returned reference outlive the stack frame that defines it.
             </summary>
         </member>
+        <member name="M:Windows.Wdk.__ulong_7.AsSpan">
+            <summary>
+            Gets this inline array as a span.
+            </summary>
+            <remarks>
+            ⚠ Important ⚠: When this struct is on the stack, do not let the returned span outlive the stack frame that defines it.
+            </remarks>
+        </member>
+        <member name="M:Windows.Wdk.__ulong_7.AsReadOnlySpan">
+            <summary>
+            Gets this inline array as a span.
+            </summary>
+            <remarks>
+            ⚠ Important ⚠: When this struct is on the stack, do not let the returned span outlive the stack frame that defines it.
+            </remarks>
+        </member>
         <member name="P:Windows.Wdk.__ulong_5.Length">
             <summary>The length of the inline array.</summary>
         </member>
@@ -2239,6 +2351,22 @@
             Gets a ref to an individual element of the inline array.
             ⚠ Important ⚠: When this struct is on the stack, do not let the returned reference outlive the stack frame that defines it.
             </summary>
+        </member>
+        <member name="M:Windows.Wdk.__ulong_5.AsSpan">
+            <summary>
+            Gets this inline array as a span.
+            </summary>
+            <remarks>
+            ⚠ Important ⚠: When this struct is on the stack, do not let the returned span outlive the stack frame that defines it.
+            </remarks>
+        </member>
+        <member name="M:Windows.Wdk.__ulong_5.AsReadOnlySpan">
+            <summary>
+            Gets this inline array as a span.
+            </summary>
+            <remarks>
+            ⚠ Important ⚠: When this struct is on the stack, do not let the returned span outlive the stack frame that defines it.
+            </remarks>
         </member>
         <member name="P:Windows.Wdk.__ulong_8.Length">
             <summary>The length of the inline array.</summary>
@@ -2249,6 +2377,22 @@
             ⚠ Important ⚠: When this struct is on the stack, do not let the returned reference outlive the stack frame that defines it.
             </summary>
         </member>
+        <member name="M:Windows.Wdk.__ulong_8.AsSpan">
+            <summary>
+            Gets this inline array as a span.
+            </summary>
+            <remarks>
+            ⚠ Important ⚠: When this struct is on the stack, do not let the returned span outlive the stack frame that defines it.
+            </remarks>
+        </member>
+        <member name="M:Windows.Wdk.__ulong_8.AsReadOnlySpan">
+            <summary>
+            Gets this inline array as a span.
+            </summary>
+            <remarks>
+            ⚠ Important ⚠: When this struct is on the stack, do not let the returned span outlive the stack frame that defines it.
+            </remarks>
+        </member>
         <member name="P:Windows.Wdk.__ulong_4.Length">
             <summary>The length of the inline array.</summary>
         </member>
@@ -2258,6 +2402,22 @@
             ⚠ Important ⚠: When this struct is on the stack, do not let the returned reference outlive the stack frame that defines it.
             </summary>
         </member>
+        <member name="M:Windows.Wdk.__ulong_4.AsSpan">
+            <summary>
+            Gets this inline array as a span.
+            </summary>
+            <remarks>
+            ⚠ Important ⚠: When this struct is on the stack, do not let the returned span outlive the stack frame that defines it.
+            </remarks>
+        </member>
+        <member name="M:Windows.Wdk.__ulong_4.AsReadOnlySpan">
+            <summary>
+            Gets this inline array as a span.
+            </summary>
+            <remarks>
+            ⚠ Important ⚠: When this struct is on the stack, do not let the returned span outlive the stack frame that defines it.
+            </remarks>
+        </member>
         <member name="P:Windows.Wdk.__ulong_9.Length">
             <summary>The length of the inline array.</summary>
         </member>
@@ -2266,6 +2426,22 @@
             Gets a ref to an individual element of the inline array.
             ⚠ Important ⚠: When this struct is on the stack, do not let the returned reference outlive the stack frame that defines it.
             </summary>
+        </member>
+        <member name="M:Windows.Wdk.__ulong_9.AsSpan">
+            <summary>
+            Gets this inline array as a span.
+            </summary>
+            <remarks>
+            ⚠ Important ⚠: When this struct is on the stack, do not let the returned span outlive the stack frame that defines it.
+            </remarks>
+        </member>
+        <member name="M:Windows.Wdk.__ulong_9.AsReadOnlySpan">
+            <summary>
+            Gets this inline array as a span.
+            </summary>
+            <remarks>
+            ⚠ Important ⚠: When this struct is on the stack, do not let the returned span outlive the stack frame that defines it.
+            </remarks>
         </member>
         <member name="T:Windows.Win32.System.Power.BATTERY_INFORMATION">
             <summary>Contains battery information.</summary>
@@ -2631,6 +2807,22 @@
             ⚠ Important ⚠: When this struct is on the stack, do not let the returned reference outlive the stack frame that defines it.
             </summary>
         </member>
+        <member name="M:Windows.Win32.__byte_3.AsSpan">
+            <summary>
+            Gets this inline array as a span.
+            </summary>
+            <remarks>
+            ⚠ Important ⚠: When this struct is on the stack, do not let the returned span outlive the stack frame that defines it.
+            </remarks>
+        </member>
+        <member name="M:Windows.Win32.__byte_3.AsReadOnlySpan">
+            <summary>
+            Gets this inline array as a span.
+            </summary>
+            <remarks>
+            ⚠ Important ⚠: When this struct is on the stack, do not let the returned span outlive the stack frame that defines it.
+            </remarks>
+        </member>
         <member name="P:Windows.Win32.__byte_4.Length">
             <summary>The length of the inline array.</summary>
         </member>
@@ -2640,6 +2832,22 @@
             ⚠ Important ⚠: When this struct is on the stack, do not let the returned reference outlive the stack frame that defines it.
             </summary>
         </member>
+        <member name="M:Windows.Win32.__byte_4.AsSpan">
+            <summary>
+            Gets this inline array as a span.
+            </summary>
+            <remarks>
+            ⚠ Important ⚠: When this struct is on the stack, do not let the returned span outlive the stack frame that defines it.
+            </remarks>
+        </member>
+        <member name="M:Windows.Win32.__byte_4.AsReadOnlySpan">
+            <summary>
+            Gets this inline array as a span.
+            </summary>
+            <remarks>
+            ⚠ Important ⚠: When this struct is on the stack, do not let the returned span outlive the stack frame that defines it.
+            </remarks>
+        </member>
         <member name="P:Windows.Win32.__char_8.Length">
             <summary>The length of the inline array.</summary>
         </member>
@@ -2648,6 +2856,22 @@
             Gets a ref to an individual element of the inline array.
             ⚠ Important ⚠: When this struct is on the stack, do not let the returned reference outlive the stack frame that defines it.
             </summary>
+        </member>
+        <member name="M:Windows.Win32.__char_8.AsSpan">
+            <summary>
+            Gets this inline array as a span.
+            </summary>
+            <remarks>
+            ⚠ Important ⚠: When this struct is on the stack, do not let the returned span outlive the stack frame that defines it.
+            </remarks>
+        </member>
+        <member name="M:Windows.Win32.__char_8.AsReadOnlySpan">
+            <summary>
+            Gets this inline array as a span.
+            </summary>
+            <remarks>
+            ⚠ Important ⚠: When this struct is on the stack, do not let the returned span outlive the stack frame that defines it.
+            </remarks>
         </member>
         <member name="M:Windows.Win32.__char_8.ToString(System.Int32)">
             <summary>
@@ -2730,6 +2954,22 @@
             Gets a ref to an individual element of the inline array.
             ⚠ Important ⚠: When this struct is on the stack, do not let the returned reference outlive the stack frame that defines it.
             </summary>
+        </member>
+        <member name="M:Windows.Win32.__long_2.AsSpan">
+            <summary>
+            Gets this inline array as a span.
+            </summary>
+            <remarks>
+            ⚠ Important ⚠: When this struct is on the stack, do not let the returned span outlive the stack frame that defines it.
+            </remarks>
+        </member>
+        <member name="M:Windows.Win32.__long_2.AsReadOnlySpan">
+            <summary>
+            Gets this inline array as a span.
+            </summary>
+            <remarks>
+            ⚠ Important ⚠: When this struct is on the stack, do not let the returned span outlive the stack frame that defines it.
+            </remarks>
         </member>
         <member name="T:Windows.Win32.PInvoke">
             <content>
@@ -4040,22 +4280,21 @@
             ⚠ Important ⚠: When this struct is on the stack, do not let the returned reference outlive the stack frame that defines it.
             </summary>
         </member>
-        <member name="T:System.Runtime.CompilerServices.OverloadResolutionPriorityAttribute">
+        <member name="M:Windows.Win32.__ushort_3.AsSpan">
             <summary>
-            Specifies the priority of a member in overload resolution.
-            When unspecified, the default priority is 0.
+            Gets this inline array as a span.
             </summary>
+            <remarks>
+            ⚠ Important ⚠: When this struct is on the stack, do not let the returned span outlive the stack frame that defines it.
+            </remarks>
         </member>
-        <member name="M:System.Runtime.CompilerServices.OverloadResolutionPriorityAttribute.#ctor(System.Int32)">
+        <member name="M:Windows.Win32.__ushort_3.AsReadOnlySpan">
             <summary>
-            Initializes a new instance of the <see cref="T:System.Runtime.CompilerServices.OverloadResolutionPriorityAttribute"/> class.
+            Gets this inline array as a span.
             </summary>
-            <param name="priority">The priority of the attributed member. Higher numbers are prioritized, lower numbers are deprioritized. 0 is the default if no attribute is present.</param>
-        </member>
-        <member name="P:System.Runtime.CompilerServices.OverloadResolutionPriorityAttribute.Priority">
-            <summary>
-            The priority of the member.
-            </summary>
+            <remarks>
+            ⚠ Important ⚠: When this struct is on the stack, do not let the returned span outlive the stack frame that defines it.
+            </remarks>
         </member>
     </members>
 </doc>

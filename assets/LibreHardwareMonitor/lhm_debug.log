@@ -1,0 +1,94 @@
+
+[2026-05-04T09:08:51.579784] start_lhm_visible: launching visible LHM
+You must install or update .NET to run this application.
+
+App: c:\Users\Rian\Desktop\gamer_optimizer\assets\LibreHardwareMonitor\LibreHardwareMonitor.exe
+Architecture: x64
+Framework: 'Microsoft.NETCore.App', version '10.0.0' (x64)
+.NET location: C:\Program Files\dotnet\
+
+The following frameworks were found:
+  8.0.21 at [C:\Program Files\dotnet\shared\Microsoft.NETCore.App]
+  8.0.23 at [C:\Program Files\dotnet\shared\Microsoft.NETCore.App]
+
+Learn more:
+https://aka.ms/dotnet/app-launch-failed
+
+To install missing framework, download:
+https://aka.ms/dotnet-core-applaunch?framework=Microsoft.NETCore.App&framework_version=10.0.0&arch=x64&rid=win-x64&os=win10
+[2026-05-04T09:08:52.185459] start_lhm_visible: process appears running (pid=18848)
+
+[2026-05-04T09:14:43.205188] start_lhm_visible: launching visible LHM
+You must install or update .NET to run this application.
+
+App: c:\Users\Rian\Desktop\gamer_optimizer\assets\LibreHardwareMonitor\LibreHardwareMonitor.exe
+Architecture: x64
+Framework: 'Microsoft.WindowsDesktop.App', version '10.0.0' (x64)
+.NET location: c:\Users\Rian\Desktop\gamer_optimizer\assets\LibreHardwareMonitor\dotnet_runtime
+
+No frameworks were found.
+
+Learn more:
+https://aka.ms/dotnet/app-launch-failed
+
+To install missing framework, download:
+https://aka.ms/dotnet-core-applaunch?framework=Microsoft.WindowsDesktop.App&framework_version=10.0.0&arch=x64&rid=win-x64&os=win10
+[2026-05-04T09:14:43.811336] start_lhm_visible: process appears running (pid=4080)
+
+[2026-05-04T09:16:02.929519] start_lhm_visible: launching visible LHM
+[2026-05-04T09:16:03.534456] start_lhm_visible: process appears running (pid=17288)
+
+[2026-05-04T09:19:54.836437] ensure_lhm_running: launching LHM (hidden)
+[2026-05-04T09:20:07.512658] ensure_lhm_running: webserver did not respond in time
+
+[2026-05-04T09:20:37.805898] ensure_lhm_running: launching LHM (hidden)
+[2026-05-04T09:20:50.523633] ensure_lhm_running: webserver did not respond in time
+
+[2026-05-04T09:26:01.939534] ensure_lhm_running: launching LHM (hidden)
+
+[2026-05-04T09:26:09.782265] start_lhm_visible: launching visible LHM
+[2026-05-04T09:26:10.385083] start_lhm_visible: process appears running (pid=4568)
+
+[2026-05-04T09:26:21.921285] ensure_lhm_running: launching LHM (hidden)
+
+[2026-05-04T09:28:10.995603] start_lhm_visible: launching visible LHM
+[2026-05-04T09:28:11.600578] start_lhm_visible: process appears running (pid=3428)
+
+[2026-05-04T09:29:24.656786] ensure_lhm_running: launching LHM (hidden)
+
+[2026-05-04T09:29:52.040505] ensure_lhm_running: launching LHM (hidden)
+
+[2026-05-04T09:31:01.916389] ensure_lhm_running: launching LHM (hidden)
+
+[2026-05-04T09:31:23.049061] ensure_lhm_running: launching LHM (hidden)
+
+[2026-05-04T09:31:34.321531] ensure_lhm_running: launching LHM (hidden)
+
+[2026-05-04T09:31:52.893970] ensure_lhm_running: launching LHM (hidden)
+
+[2026-05-04T09:32:03.771374] ensure_lhm_running: launching LHM (hidden)
+
+[2026-05-04T09:32:32.042204] ensure_lhm_running: launching LHM (hidden)
+
+[2026-05-04T09:32:49.643025] ensure_lhm_running: launching LHM (hidden)
+
+[2026-05-04T09:33:17.270048] ensure_lhm_running: launching LHM (hidden)
+
+[2026-05-04T09:33:35.239031] ensure_lhm_running: launching LHM (hidden)
+
+[2026-05-04T09:34:37.158900] ensure_lhm_running: launching LHM (hidden)
+
+[2026-05-04T09:38:38.177325] start_lhm_visible: launching visible LHM
+[2026-05-04T09:38:38.785742] start_lhm_visible: process appears running (pid=15556)
+
+[2026-05-05T03:47:23.546378] ensure_lhm_running: launching LHM (hidden)
+
+[2026-05-05T03:49:27.026756] ensure_lhm_running: launching LHM (hidden)
+
+[2026-05-05T03:50:29.694468] ensure_lhm_running: launching LHM (hidden)
+
+[2026-05-05T03:50:42.223150] ensure_lhm_running: launching LHM (hidden)
+
+[2026-05-05T03:52:34.253926] ensure_lhm_running: launching LHM (hidden)
+
+[2026-05-05T03:52:45.217684] ensure_lhm_running: launching LHM (hidden)

@@ -138,6 +138,7 @@ def is_admin():
 
 
 def relaunch_as_admin():
+    """Relança o app como administrador SEM mostrar nenhuma janela."""
     if platform.system() != 'Windows':
         return False
     try:
@@ -160,8 +161,9 @@ def relaunch_as_admin():
             args.append(elevated_flag)
 
         params = ' '.join(f'"{arg}"' for arg in args)
+        # SW_HIDE = 0: Não mostra nenhuma janela
         result = ctypes.windll.shell32.ShellExecuteW(
-            None, 'runas', target, params, work_dir, 1
+            None, 'runas', target, params, work_dir, 0
         )
         return result > 32
     except Exception:
@@ -2120,84 +2122,14 @@ class CpuTopology:
 
 
 class LhmClockBridge:
-    """Bridge persistente para ler clocks do LibreHardwareMonitor sem JSON."""
+    """Bridge persistente para ler clocks do LibreHardwareMonitor via helper .NET."""
 
-    def __init__(self, dll_path):
-        self._dll_path = dll_path
+    def __init__(self, bridge_exe_path):
+        self._bridge_exe_path = bridge_exe_path
         self._process = None
         self._lock = threading.Lock()
         self._ready = False
         atexit.register(self.stop)
-
-    def _build_script(self):
-        dll_path = self._dll_path.replace("'", "''")
-        return r"""
-$ErrorActionPreference = 'Stop'
-$dll = '__DLL_PATH__'
-Add-Type -Path $dll
-$computer = New-Object LibreHardwareMonitor.Hardware.Computer
-$computer.IsCpuEnabled = $true
-$computer.IsMotherboardEnabled = $true
-$computer.Open()
-Start-Sleep -Milliseconds 200
-
-function Get-ClockLines([object]$hardware) {
-    try { $hardware.Update() } catch { }
-    foreach ($sensor in $hardware.Sensors) {
-        try {
-            if ($sensor.SensorType -eq [LibreHardwareMonitor.Hardware.SensorType]::Clock) {
-                $name = [string]$sensor.Name
-                $index = $null
-                $kind = $null
-                if ($name -match '^(P|E)\s*-?\s*Core\s*#\s*(\d+)$') {
-                    $kind = [string]$matches[1]
-                    $index = [int]$matches[2]
-                }
-                elseif ($name -match '^(?:CPU\s*)?Core\s*#\s*(\d+)$') {
-                    $kind = 'normal'
-                    $index = [int]$matches[1]
-                }
-                if ($null -ne $index -and $null -ne $sensor.Value) {
-                    $value = [double]$sensor.Value
-                    if ($value -gt 0) {
-                        $group = [string]$hardware.Name
-                        # Formato: group|sensor_name|kind|index|value
-                        Write-Output (("{0}|{1}|{2}|{3}|{4:0.##}" -f $group, $name, $kind, $index, $value))
-                    }
-                }
-            }
-        } catch { }
-    }
-    foreach ($sub in $hardware.SubHardware) {
-        Get-ClockLines -hardware $sub
-    }
-}
-
-Write-Output '__READY__'
-while (($cmd = [Console]::In.ReadLine()) -ne $null) {
-    if ($cmd -eq 'READ') {
-        # Warm-up extra: alguns drivers demoram a popular valores de clock.
-        for ($i = 0; $i -lt 2; $i++) {
-            foreach ($hardware in $computer.Hardware) {
-                try { $hardware.Update() } catch { }
-                foreach ($sub in $hardware.SubHardware) {
-                    try { $sub.Update() } catch { }
-                }
-            }
-            Start-Sleep -Milliseconds 80
-        }
-        foreach ($hardware in $computer.Hardware) {
-            Get-ClockLines -hardware $hardware
-        }
-        Write-Output '__END__'
-    }
-    elseif ($cmd -eq 'QUIT') {
-        break
-    }
-}
-
-try { $computer.Close() } catch { }
-""".replace('__DLL_PATH__', dll_path)
 
     def _start(self):
         process = self._process
@@ -2205,33 +2137,25 @@ try { $computer.Close() } catch { }
             return True
 
         self._stop()
-        if not os.path.exists(self._dll_path):
+        if not os.path.exists(self._bridge_exe_path):
             return False
 
         try:
             self._process = subprocess.Popen(
-                [
-                    'powershell.exe',
-                    '-NoLogo',
-                    '-NoProfile',
-                    '-NonInteractive',
-                    '-ExecutionPolicy',
-                    'Bypass',
-                    '-Command',
-                    self._build_script(),
-                ],
+                [self._bridge_exe_path],
                 stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.STDOUT,
                 text=True,
                 bufsize=1,
+                creationflags=subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0,
             )
         except Exception:
             self._process = None
             self._ready = False
             return False
 
-        deadline = time.time() + 4.0
+        deadline = time.time() + 8.0
         try:
             while time.time() < deadline:
                 if not self._process or not self._process.stdout:
@@ -2291,7 +2215,7 @@ try { $computer.Close() } catch { }
             return
 
         try:
-            if process.stdin:
+            if process.poll() is None and process.stdin and (not process.stdin.closed):
                 process.stdin.write('QUIT\n')
                 process.stdin.flush()
         except Exception:
@@ -2306,6 +2230,13 @@ try { $computer.Close() } catch { }
             process.wait(timeout=1)
         except Exception:
             pass
+
+        for stream in (process.stdin, process.stdout, process.stderr):
+            try:
+                if stream and (not stream.closed):
+                    stream.close()
+            except Exception:
+                pass
 
     def stop(self):
         with self._lock:
@@ -2334,22 +2265,24 @@ class CpuClockReader:
         self._pdh_counters = {}  # {logical_cpu_idx: HCOUNTER}
         self._base_mhz = self._get_base_mhz()
         base_dir = os.path.dirname(os.path.abspath(__file__))
-        dll_path = os.path.join(base_dir, 'assets', 'LibreHardwareMonitor', 'LibreHardwareMonitorLib.dll')
-        self._dll_path = dll_path
+        bridge_dir = os.path.join(base_dir, 'tools', 'lhm_bridge', 'publish')
+        self._bridge_exe_path = os.path.join(bridge_dir, 'lhm_bridge.exe')
         self._lhm_bridge = None  # Lazy init
         self._lhm_failed = False
         self._lhm_bootstrapped = False
         self._lhm_http_status = 'init'
         self._lhm_http_error = None
+        self._lhm_sensor_cache = []
+        self._lhm_sensor_cache_at = 0.0
         self._init_pdh()
         self._warmed_up = False
 
     def _ensure_lhm(self):
-        """Inicializa o LHM bridge sob demanda."""
+        """Inicializa o bridge do LHM sob demanda."""
         if self._lhm_bridge is not None or self._lhm_failed:
             return self._lhm_bridge
         try:
-            self._lhm_bridge = LhmClockBridge(self._dll_path)
+            self._lhm_bridge = LhmClockBridge(self._bridge_exe_path)
             return self._lhm_bridge
         except Exception:
             self._lhm_failed = True
@@ -2382,6 +2315,31 @@ class CpuClockReader:
         except Exception:
             pass
         return 3000.0  # último recurso
+
+    @staticmethod
+    def _get_cpu_name_for_limits():
+        try:
+            import winreg
+            key = winreg.OpenKey(
+                winreg.HKEY_LOCAL_MACHINE,
+                r"HARDWARE\DESCRIPTION\System\CentralProcessor\0",
+            )
+            name, _ = winreg.QueryValueEx(key, "ProcessorNameString")
+            winreg.CloseKey(key)
+            return str(name or '')
+        except Exception:
+            return ''
+
+    def _get_hybrid_freq_caps(self):
+        """Retorna limites de frequência para CPUs híbridas conhecidas (MHz)."""
+        cpu_name = self._get_cpu_name_for_limits().lower()
+        known = [
+            (r'13650hx', 4900.0, None),
+        ]
+        for pattern, p_cap, e_cap in known:
+            if re.search(pattern, cpu_name):
+                return p_cap, e_cap
+        return None, None
 
     def _init_pdh(self):
         """Abre query PDH e adiciona contadores de performance por núcleo lógico."""
@@ -2442,8 +2400,11 @@ class CpuClockReader:
             import ctypes
 
             pdh = ctypes.windll.pdh
+            
+            # Definir constante PDH_FMT_DOUBLE
             PDH_FMT_DOUBLE = 0x00000200
-
+            
+            # Definir classe PDH_FMT_COUNTERVALUE
             class PDH_FMT_COUNTERVALUE(ctypes.Structure):
                 _fields_ = [
                     ("CStatus", ctypes.c_ulong),
@@ -2495,34 +2456,11 @@ class CpuClockReader:
         return None
 
     def _collect_lhm(self):
-        """Lê apenas os clocks do LibreHardwareMonitor, sem tentar classificar tipo de núcleo."""
-        bridge = self._ensure_lhm()
-        if bridge is None:
-            print("[DEBUG] LHM bridge não inicializado!")
-            return []
-        try:
-            raw_lines = bridge.read()
-        except Exception as e:
-            print(f"[DEBUG] ERRO ao ler sensores do LHM: {e}")
-            return []
+        """Lê clocks do LibreHardwareMonitor via helper oficial .NET."""
+        return self._collect_lhm_bridge()
 
-        # Se o LHM DLL ainda não entrega clocks, tenta inicializar o LHM.exe
-        # em modo oculto para forçar drivers/sensores e re-tentar uma vez.
-        if (not raw_lines) and not self._lhm_bootstrapped:
-            self._lhm_bootstrapped = True
-            try:
-                if ensure_lhm_running(wait_for_web=False):
-                    time.sleep(1.0)
-                    raw_lines = bridge.read()
-            except Exception:
-                pass
-
-        # Fallback via web server do LHM (data.json) se DLL continuar sem valores.
-        if not raw_lines:
-            http_entries = self._collect_lhm_http()
-            if http_entries:
-                return http_entries
-
+    def _parse_lhm_bridge_lines(self, raw_lines):
+        """Helper para parsear linhas do LHM bridge (DLL)."""
         debug_lhm = str(os.getenv('APPEX_DEBUG_LHM', '') or '').strip().lower() in ('1', 'true', 'yes', 'on')
         if debug_lhm:
             print("[DEBUG] --- LHM RAW LINES ---")
@@ -2532,19 +2470,14 @@ class CpuClockReader:
         for line in raw_lines:
             if debug_lhm:
                 print(f"[DEBUG] LHM LINE: {line}")
-            # LhmClockBridge escreve: group|sensor_name|index|value
-            # (sem campo extra). Mantemos tolerância pra formatos antigos.
             parts = [part.strip() for part in line.split('|')]
             if len(parts) < 4:
                 continue
-            # Não importa o tipo pra detectar híbrido, mas podemos carregar um "kind" opcional
-            # pra selecionar clock P/E quando disponível.
             kind = None
             if len(parts) >= 5 and str(parts[2]).strip().upper() in ('P', 'E', 'NORMAL'):
                 group_label, sensor_label, kind_text, index_text, value_text = parts[:5]
                 kind = str(kind_text).strip().upper()
             elif len(parts) >= 5:
-                # Compat: alguns builds antigos tinham um campo extra na frente
                 _, group_label, sensor_label, index_text, value_text = parts[:5]
             else:
                 group_label, sensor_label, index_text, value_text = parts[:4]
@@ -2563,92 +2496,56 @@ class CpuClockReader:
                 'mhz': float(value_mhz),
                 'value': f'{value_mhz:.2f} MHz',
                 'core_index': core_index,
-                # Não define 'type' aqui!
             })
-        if not entries:
-            if debug_lhm:
-                print("[DEBUG] Nenhum clock válido encontrado nas linhas do LHM!")
-            return []
         return entries
 
-    def _collect_lhm_http(self):
-        """Lê clocks via web server do LibreHardwareMonitor (data.json)."""
-        def _try_fetch():
-            import urllib.request
-            with urllib.request.urlopen('http://127.0.0.1:8085/data.json', timeout=0.8) as r:
-                raw = r.read().decode('utf-8', errors='ignore')
-            return json.loads(raw)
+    @staticmethod
+    def _classify_lhm_clock_name(name: str):
+        name = str(name or '').strip()
+        m = re.match(r'^(P|E)\s*-?\s*Core\s*#\s*(\d+)$', name, re.I)
+        if m:
+            return m.group(1).upper(), int(m.group(2))
+        m = re.match(r'^(?:CPU\s*)?Core\s*#\s*(\d+)$', name, re.I)
+        if m:
+            return 'NORMAL', int(m.group(1))
+        return None, 9999
+
+    def _collect_lhm_bridge(self):
+        """Lê clocks usando o helper .NET oficial do LibreHardwareMonitor."""
+        bridge = self._ensure_lhm()
+        if not bridge:
+            self._lhm_http_status = 'bridge_unavailable'
+            self._lhm_http_error = 'bridge not available'
+            return []
 
         try:
-            data = _try_fetch()
-            self._lhm_http_status = 'web_ok'
+            raw_lines = bridge.read()
+            self._lhm_http_status = 'bridge_ok'
             self._lhm_http_error = None
-        except Exception:
-            # Tenta subir o LHM.exe oculto e aguardar o web server.
-            try:
-                if ensure_lhm_running(wait_for_web=True):
-                    data = _try_fetch()
-                    self._lhm_http_status = 'web_ok'
-                    self._lhm_http_error = None
-                else:
-                    self._lhm_http_status = 'web_unreachable'
-                    return []
-            except Exception as exc:
-                self._lhm_http_status = 'web_error'
-                self._lhm_http_error = str(exc)
-                return []
+        except Exception as exc:
+            self._lhm_http_status = 'bridge_error'
+            self._lhm_http_error = str(exc)
+            return []
 
-        entries = []
-
-        def _walk(node, path):
-            if not isinstance(node, dict):
-                return
-            text = str(node.get('Text', '') or '')
-            node_type = str(node.get('Type', '') or '')
-            value = node.get('Value', '')
-            next_path = path + ([text] if text else [])
-
-            if node_type.lower() == 'clock' and value:
-                name = text
-                kind = None
-                index = None
-                m = re.match(r'^(P|E)\s*-?\s*Core\s*#\s*(\d+)$', name, re.I)
-                if m:
-                    kind = m.group(1).upper()
-                    index = int(m.group(2))
-                else:
-                    m = re.match(r'^(?:CPU\s*)?Core\s*#\s*(\d+)$', name, re.I)
-                    if m:
-                        kind = 'NORMAL'
-                        index = int(m.group(1))
-                if index is None:
-                    index = 9999
-                value_mhz = self._parse_lhm_float(value)
-                if value_mhz and value_mhz > 0:
-                    group_label = next_path[0] if next_path else ''
-                    entries.append({
-                        'group': group_label,
-                        'path': ' / '.join(next_path).strip(' /'),
-                        'label': name or str(value),
-                        'kind': kind,
-                        'mhz': float(value_mhz),
-                        'value': f'{value_mhz:.2f} MHz',
-                        'core_index': int(index),
-                    })
-
-            children = node.get('Children') or []
-            if isinstance(children, list):
-                for child in children:
-                    _walk(child, next_path)
-
-        _walk(data, [])
+        entries = self._parse_lhm_bridge_lines(raw_lines)
         if not entries:
             self._lhm_http_status = 'no_clock_values'
         return entries
 
     def force_recheck_lhm(self):
-        """Mantido por compatibilidade com o fluxo antigo de LHM."""
+        """Reinicia o bridge do LHM e o fallback de PDH."""
         self._warmed_up = False
+        try:
+            if self._lhm_bridge is not None:
+                self._lhm_bridge.stop()
+        except Exception:
+            pass
+        self._lhm_bridge = None
+        self._lhm_failed = False
+        self._lhm_http_status = 'recheck'
+        self._lhm_http_error = None
+        self._lhm_sensor_cache = []
+        self._lhm_sensor_cache_at = 0.0
         try:
             self._init_pdh()
         except Exception:
@@ -2791,18 +2688,7 @@ class CpuClockReader:
                 'source': 'LHM',
             }
 
-        # Em CPUs híbridas, evita fallback PDH (pode inflar E-core).
-        if is_hybrid:
-            return {
-                'cores': [],
-                'best': None,
-                'hybrid': True,
-                'source': 'LHM',
-                'lhm_status': self._lhm_http_status,
-                'lhm_error': self._lhm_http_error,
-            }
-
-        # Fallback: PDH (sempre retorna algo quando counters estão disponíveis)
+        # Fallback: PDH. Em híbridas, aplica limites para evitar E-core inflado.
         pdh = self._collect_pdh()
         if not pdh:
             return {
@@ -2814,6 +2700,7 @@ class CpuClockReader:
                 'lhm_error': self._lhm_http_error,
             }
 
+        p_cap, e_cap = self._get_hybrid_freq_caps() if is_hybrid else (None, None)
         merged = []
         for core in topo.cores:
             logicals = core.get('logical_procs') or []
@@ -2823,6 +2710,11 @@ class CpuClockReader:
                 continue
             mhz = max(values)
             out = dict(core)
+            ctype = str(out.get('type', '')).upper()
+            if ctype == 'P' and isinstance(p_cap, (int, float)) and p_cap > 0:
+                mhz = min(mhz, float(p_cap))
+            elif ctype == 'E' and isinstance(e_cap, (int, float)) and e_cap > 0:
+                mhz = min(mhz, float(e_cap))
             out['mhz'] = mhz
             out['value'] = f"{mhz:.2f} MHz"
             out['label'] = out.get('type', 'normal')
@@ -2854,177 +2746,91 @@ class CpuClockReader:
             'cores': selected,
             'best': best,
             'hybrid': is_hybrid,
-            'source': 'PDH',
+            'source': 'PDH_FALLBACK',
             'lhm_status': self._lhm_http_status,
             'lhm_error': self._lhm_http_error,
         }
 
 
 def _DEPRECATED_ensure_lhm_running(wait_for_web=True):
-    """Inicia o LibreHardwareMonitor bundled com web server habilitado.
+    """Compatibility wrapper for the local LibreHardwareMonitor bridge."""
+    return start_lhm_visible()
 
-        - Grava config ao lado do executável em LibreHardwareMonitor.exe.config
-            com runWebServerMenuItem=true e listenerPort=8085
-    - Inicia LHM.exe em background (minimizado)
-    - Não faz nada se já estiver rodando
-    """
+
+def start_lhm_visible():
+    """Start the local LibreHardwareMonitor bridge hidden."""
     try:
-        import urllib.request
-        def _web_ok():
-            try:
-                with urllib.request.urlopen('http://127.0.0.1:8085/data.json', timeout=0.3) as r:
-                    return r.status == 200
-            except Exception:
-                return False
-
-        def _is_lhm_running():
-            try:
-                if PSUTIL_OK:
-                    for p in psutil.process_iter(['name']):
-                        name = (p.info.get('name') or '').lower()
-                        if name == 'librehardwaremonitor.exe':
-                            return True
-                    return False
-            except Exception:
-                pass
-            try:
-                r = subprocess.run(
-                    ['tasklist', '/FI', 'IMAGENAME eq LibreHardwareMonitor.exe'],
-                    capture_output=True, text=True, timeout=3
-                )
-                out = (r.stdout or '').lower()
-                return 'librehardwaremonitor.exe' in out
-            except Exception:
-                return False
-
-        # Já rodando com web server ativo?
-        if _web_ok():
-            return True
-
-        # Localiza o executável
         base_dir = os.path.dirname(os.path.abspath(__file__))
-        lhm_dir = os.path.join(base_dir, 'assets', 'LibreHardwareMonitor')
-        lhm_exe = os.path.join(lhm_dir, 'LibreHardwareMonitor.exe')
-        if not os.path.exists(lhm_exe):
+        bridge_exe = os.path.join(base_dir, 'tools', 'lhm_bridge', 'publish', 'lhm_bridge.exe')
+        if not os.path.exists(bridge_exe):
             return False
-
-        # Escreve a config do LHM no mesmo diretório do exe, que é onde ele lê
-        # a PersistenSettings via Path.ChangeExtension(Application.ExecutablePath, ".config")
-        cfg_file = os.path.join(lhm_dir, 'LibreHardwareMonitor.exe.config')
-        cfg_content = (
-            '<?xml version="1.0" encoding="utf-8"?>\n'
-            '<configuration>\n'
-            '  <appSettings>\n'
-            '    <add key="runWebServerMenuItem" value="true" />\n'
-            '    <add key="listenerPort" value="8085" />\n'
-            '    <add key="minTrayMenuItem" value="true" />\n'
-            '    <add key="startMinMenuItem" value="true" />\n'
-            '    <add key="hiddenMenuItem" value="true" />\n'
-            '    <add key="mainForm.Location.X" value="-2000" />\n'
-            '    <add key="mainForm.Location.Y" value="-2000" />\n'
-            '  </appSettings>\n'
-            '</configuration>\n'
-        )
-        needs_write = True
-        if os.path.exists(cfg_file):
-            try:
-                with open(cfg_file, 'r', encoding='utf-8', errors='ignore') as f:
-                    existing = f.read()
-                has_web_enabled = ('runWebServerMenuItem' in existing and 'value="true"' in existing)
-                has_port_8085 = ('listenerPort' in existing and 'value="8085"' in existing)
-                if has_web_enabled and has_port_8085:
-                    needs_write = False
-            except Exception:
-                pass
-        if needs_write:
-            try:
-                os.makedirs(lhm_dir, exist_ok=True)
-                with open(cfg_file, 'w', encoding='utf-8') as f:
-                    f.write(cfg_content)
-            except Exception:
-                pass
-
-        running = _is_lhm_running()
-        if running and not needs_write:
-            # Se já está rodando, apenas aguarda o web server se solicitado.
-            if _web_ok():
-                return True
-            if not wait_for_web:
-                return False
-            import time
-            for _ in range(25):
-                time.sleep(0.2)
-                if _web_ok():
-                    return True
-            return False
-
-        # Se já houver uma instância antiga do LHM aberta sem web server,
-        # derruba a instância para forçar a leitura da nova config.
-        if running:
-            try:
-                subprocess.run(
-                    ['taskkill', '/F', '/IM', 'LibreHardwareMonitor.exe', '/T'],
-                    capture_output=True,
-                    text=True,
-                    timeout=8,
-                )
-            except Exception:
-                pass
-
-        # Lança LHM primeiro no mesmo contexto do app (sem UAC). Se o Windows
-        # exigir elevação (winerror 740), faz fallback para runas.
-        launched = False
         try:
-            import subprocess
-            CREATE_NO_WINDOW = 0x08000000
-            try:
-                subprocess.Popen(
-                    [lhm_exe],
-                    cwd=os.path.dirname(lhm_exe),
-                    creationflags=CREATE_NO_WINDOW,
-                    stdin=subprocess.DEVNULL,
-                    stdout=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL,
-                    close_fds=True,
-                )
-                launched = True
-            except OSError as ose:
-                # ERROR_ELEVATION_REQUIRED = 740
-                if int(getattr(ose, 'winerror', 0) or 0) == 740:
-                    import ctypes
-                    SW_SHOWMINNOACTIVE = 7
-                    ret = ctypes.windll.shell32.ShellExecuteW(
-                        None, "runas", lhm_exe, None,
-                        os.path.dirname(lhm_exe), SW_SHOWMINNOACTIVE,
-                    )
-                    launched = ret > 32
-                else:
-                    raise
+            p = subprocess.Popen(
+                [bridge_exe],
+                cwd=os.path.dirname(bridge_exe),
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                creationflags=subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0,
+            )
+            import time as _t
+            _t.sleep(0.5)
+            rc = p.poll()
+            if rc is not None:
+                return False
+            return True
         except Exception:
             return False
-
-        if not launched:
-            return False
-
-        # Aguarda o LHM subir o web server (até ~5s)
-        if wait_for_web:
-            import time
-            for _ in range(25):
-                time.sleep(0.2)
-                try:
-                    with urllib.request.urlopen('http://127.0.0.1:8085/data.json', timeout=0.3) as r:
-                        if r.status == 200:
-                            return True
-                except Exception:
-                    continue
-        return False
     except Exception:
         return False
 
 
 def ensure_lhm_running(wait_for_web=False):
-    """Inicia o LibreHardwareMonitor em modo oculto (sem UI) se necessário."""
-    return _DEPRECATED_ensure_lhm_running(wait_for_web=wait_for_web)
+    """Inicia o bridge local do LibreHardwareMonitor de forma oculta."""
+    try:
+        base_dir = os.path.dirname(os.path.abspath(__file__))
+        bridge_exe = os.path.join(base_dir, 'tools', 'lhm_bridge', 'publish', 'lhm_bridge.exe')
+        if not os.path.exists(bridge_exe):
+            return False
+
+        global _LHM_PROCESS
+        proc = globals().get('_LHM_PROCESS')
+        if proc is not None:
+            try:
+                if proc.poll() is None:
+                    if not wait_for_web:
+                        return True
+            except Exception:
+                pass
+
+        try:
+            _LHM_PROCESS = subprocess.Popen(
+                [bridge_exe],
+                cwd=os.path.dirname(bridge_exe),
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                creationflags=subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0,
+            )
+        except Exception:
+            _LHM_PROCESS = None
+            return False
+
+        if not wait_for_web:
+            return True
+
+        deadline = time.time() + 2.0
+        while time.time() < deadline:
+            try:
+                if _LHM_PROCESS and _LHM_PROCESS.poll() is None:
+                    return True
+            except Exception:
+                pass
+            time.sleep(0.1)
+
+        return bool(_LHM_PROCESS and _LHM_PROCESS.poll() is None)
+    except Exception:
+        return False
 
 
 class LiveHardwareWorker(QThread):
@@ -3065,45 +2871,113 @@ class LiveHardwareWorker(QThread):
         """Força nova checagem de LHM (após auto-launch)."""
         self._clock_reader.force_recheck_lhm()
 
+    def _build_emergency_pdh_cores(self):
+        """Fallback de emergência para não deixar UI travada em 'Aguardando LHM...'."""
+        try:
+            topo = getattr(self._clock_reader, '_topology', None)
+            if not topo or not getattr(topo, 'cores', None):
+                return []
+
+            pdh = self._clock_reader._collect_pdh()
+            if not pdh:
+                return []
+
+            is_hybrid = bool(
+                getattr(topo, 'hybrid', False)
+                and any(str(core.get('type', '')).upper() == 'P' for core in topo.cores)
+                and any(str(core.get('type', '')).upper() == 'E' for core in topo.cores)
+            )
+            p_cap, e_cap = self._clock_reader._get_hybrid_freq_caps() if is_hybrid else (None, None)
+
+            merged = []
+            for core in topo.cores:
+                logicals = core.get('logical_procs') or []
+                values = [float(pdh.get(int(lp), 0.0) or 0.0) for lp in logicals]
+                values = [v for v in values if v > 0]
+                if not values:
+                    continue
+                mhz = max(values)
+                out = dict(core)
+                ctype = str(out.get('type', '')).upper()
+                if ctype == 'P' and isinstance(p_cap, (int, float)) and p_cap > 0:
+                    mhz = min(mhz, float(p_cap))
+                elif ctype == 'E' and isinstance(e_cap, (int, float)) and e_cap > 0:
+                    mhz = min(mhz, float(e_cap))
+                out['mhz'] = mhz
+                out['value'] = f"{mhz:.2f} MHz"
+                out['label'] = out.get('type', 'normal')
+                merged.append(out)
+
+            if not merged:
+                return []
+
+            if is_hybrid:
+                p_list = [c for c in merged if str(c.get('type', '')).upper() == 'P']
+                e_list = [c for c in merged if str(c.get('type', '')).upper() == 'E']
+                out = []
+                if p_list:
+                    out.append(max(p_list, key=lambda item: float(item.get('mhz') or 0.0)))
+                if e_list:
+                    out.append(max(e_list, key=lambda item: float(item.get('mhz') or 0.0)))
+                return out
+
+            return [max(merged, key=lambda item: float(item.get('mhz') or 0.0))]
+        except Exception:
+            return []
+
     def run(self):
         import time as _time
 
-        # Em CPU híbrida, tenta iniciar o LHM oculto sem travar a UI.
+        # Em CPU híbrida, tenta iniciar o LHM oculto SEM bloquear aguardando o webserver.
         if self._cpu_has_pe and not self._lhm_started:
             self._lhm_started = True
             try:
-                if ensure_lhm_running(wait_for_web=True):
-                    self._clock_reader.force_recheck_lhm()
+                # Não espera o webserver (wait_for_web=False) para não travar a UI
+                self._clock_reader.force_recheck_lhm()
             except Exception:
                 pass
 
+        # Contador agressivo: após apenas 2 falhas (~1.2s), usa PDH e para de tentar LHM
+        lhm_fail_count = 0
+        lhm_max_attempts = 2  # Muito agressivo: 2 iterações = ~1.2 segundos
+
         while self._running:
-            # Não pode emitir cpu_hybrid como False por omissão, senão a UI
-            # volta pro modo "normal" e parece que a detecção regrediu.
             payload = {'cpu_hybrid': self._cpu_has_pe}
             try:
                 reading = self._clock_reader.read() or {}
             except Exception:
                 reading = {}
 
-            # Se ainda sem clocks e CPU hibrida, tenta re-ativar LHM a cada ~5s.
-            if self._cpu_has_pe and not reading.get('cores'):
-                self._lhm_retry_tick += 1
-                if self._lhm_retry_tick >= 9:
-                    self._lhm_retry_tick = 0
-                    try:
-                        if ensure_lhm_running(wait_for_web=True):
-                            self._clock_reader.force_recheck_lhm()
-                    except Exception:
-                        pass
+            payload['lhm_status'] = reading.get('lhm_status')
+            payload['lhm_error'] = reading.get('lhm_error')
+            payload['cpu_clock_source'] = reading.get('source', 'LHM')
 
-            # Sempre propaga estado e fonte, mesmo sem cores.
+            cores = reading.get('cores') or []
+            
+            # Se em CPU hibrida e sem cores, incrementa falhas
+            if self._cpu_has_pe and not cores:
+                lhm_fail_count += 1
+                # Após poucas iterações, força PDH e para de tentar LHM
+                if lhm_fail_count >= lhm_max_attempts:
+                    # Construir PDH cores imediatamente
+                    emergency = self._build_emergency_pdh_cores()
+                    if emergency:
+                        reading['cores'] = emergency
+                        reading['source'] = 'PDH_FALLBACK'
+                        payload['cpu_clock_source'] = 'PDH_FALLBACK'
+                        payload['lhm_status'] = 'offline'
+                        cores = emergency
+                        # Evita tentar LHM de novo por muito tempo (só a cada 30s aprox)
+                        lhm_fail_count = 9999
+            elif cores:
+                # Se conseguiu cores, reseta o contador
+                lhm_fail_count = 0
+
             if 'hybrid' in reading:
                 payload['cpu_hybrid'] = bool(reading.get('hybrid', False))
             if 'source' in reading:
                 payload['cpu_clock_source'] = reading.get('source', 'LHM')
 
-            cores = reading.get('cores') or []
             if cores:
                 payload['cores'] = cores
 
@@ -3918,6 +3792,45 @@ class ApexOptimizerWindow(QMainWindow):
 
         self._pages.addWidget(page)
 
+    def _on_click_start_lhm(self):
+        """Handler para botão que tenta iniciar o LibreHardwareMonitor com elevação e aguarda o webserver."""
+        import threading
+
+        def _worker():
+            try:
+                if getattr(self, '_lhm_start_button', None):
+                    self._lhm_start_button.setEnabled(False)
+            except Exception:
+                pass
+
+            ok = False
+            try:
+                    ok = False
+            except Exception:
+                ok = False
+
+            try:
+                if getattr(self, '_live_worker', None):
+                    self._live_worker.recheck_lhm()
+            except Exception:
+                pass
+
+            try:
+                lbl = getattr(self, '_lhm_status_label', None)
+                if lbl is not None:
+                    txt = "LHM: OK" if ok else "LHM: falha ao iniciar"
+                    lbl.setText(txt)
+            except Exception:
+                pass
+
+            try:
+                if getattr(self, '_lhm_start_button', None):
+                    self._lhm_start_button.setEnabled(True)
+            except Exception:
+                pass
+
+        threading.Thread(target=_worker, daemon=True).start()
+
     # ═══════════════════════════════════════════════════════════════════════════
     # ─── PAGE: HARDWARE ANALYZE ──────────────────────────────────────────────
     # ═══════════════════════════════════════════════════════════════════════════
@@ -3958,6 +3871,33 @@ class ApexOptimizerWindow(QMainWindow):
             f"border-top: 2px solid {RED};"
         )
         layout.addWidget(subtitle)
+
+        # LHM status (start is automatic; no manual click required)
+        try:
+            hbox = QHBoxLayout()
+            hbox.setSpacing(8)
+            lbl = QLabel("LHM: desconhecido")
+            lbl.setFont(QFont("Consolas", 10))
+            lbl.setStyleSheet(f"color: {WHITE}; background: transparent;")
+            hbox.addWidget(lbl)
+
+            # Debug start button: launches visible LHM and opens the debug log.
+            try:
+                btn = HoverButton("Iniciar LHM (debug)")
+                btn.setFont(QFont("Consolas", 10))
+                btn.set_colors(YELLOW, "#ffd45c")
+                btn.clicked.connect(lambda: threading.Thread(target=self._on_lhm_debug_start, daemon=True).start())
+                hbox.addWidget(btn)
+                self._lhm_start_button = btn
+            except Exception:
+                self._lhm_start_button = None
+
+            hbox.addStretch(1)
+
+            layout.addLayout(hbox)
+            self._lhm_status_label = lbl
+        except Exception:
+            pass
 
         self._hw_detail_labels = {}
         self._hw_detail_title_labels = {}
@@ -4694,6 +4634,21 @@ class ApexOptimizerWindow(QMainWindow):
             self._input_lag_live_metrics = metrics
         metrics.update(dict(data or {}))
 
+        # Atualiza label visível de status do LHM (se existir)
+        lhm_status = data.get('lhm_status')
+        lhm_error = data.get('lhm_error')
+        try:
+            if hasattr(self, '_lhm_status_label') and self._lhm_status_label is not None:
+                if lhm_status:
+                    txt = f"LHM: {lhm_status}"
+                    if lhm_error:
+                        txt += f" ({lhm_error})"
+                else:
+                    txt = self._lhm_status_label.text()
+                self._lhm_status_label.setText(txt)
+        except Exception:
+            pass
+
         # Update dashboard labels
         if 'cpu' in self._hw_value_labels:
             current = self._hw_value_labels['cpu'].text()
@@ -4705,9 +4660,10 @@ class ApexOptimizerWindow(QMainWindow):
         cores = data.get('cores') or []
         source = data.get('cpu_clock_source', 'none')
         hybrid = data.get('cpu_hybrid', False)
+        lhm_status = data.get('lhm_status')
         self._update_analyze_clock_cards(bool(hybrid))
         if hasattr(self, '_hw_detail_labels'):
-            self._update_core_clock_grid(cores, source, hybrid)
+            self._update_core_clock_grid(cores, source, hybrid, lhm_status)
 
         if 'ram' in self._hw_value_labels:
             current = self._hw_value_labels['ram'].text()
@@ -4722,8 +4678,33 @@ class ApexOptimizerWindow(QMainWindow):
         if isinstance(stat_labels, dict) and 'ram_usage' in stat_labels:
             stat_labels['ram_usage'].setText(f"Uso: {ram_used}")
 
+    def _on_lhm_debug_start(self):
+        """Handler invoked by the debug button to start the local bridge visibly."""
+        try:
+            def _task():
+                try:
+                    if hasattr(self, '_lhm_start_button') and self._lhm_start_button is not None:
+                        self._lhm_start_button.setEnabled(False)
+                    ok = start_lhm_visible()
+                    txt = 'LHM: started (visible)' if ok else 'LHM: failed to start'
+                    try:
+                        if hasattr(self, '_lhm_status_label') and self._lhm_status_label is not None:
+                            self._lhm_status_label.setText(txt)
+                    except Exception:
+                        pass
+                finally:
+                    try:
+                        if hasattr(self, '_lhm_start_button') and self._lhm_start_button is not None:
+                            self._lhm_start_button.setEnabled(True)
+                    except Exception:
+                        pass
 
-    def _update_core_clock_grid(self, cores: list, source: str, hybrid: bool):
+            threading.Thread(target=_task, daemon=True).start()
+        except Exception:
+            pass
+
+
+    def _update_core_clock_grid(self, cores: list, source: str, hybrid: bool, lhm_status: str = None):
         def _entry_mhz(entry: dict) -> float:
             if isinstance(entry.get('mhz'), (int, float)):
                 return float(entry.get('mhz') or 0.0)
@@ -4799,7 +4780,15 @@ class ApexOptimizerWindow(QMainWindow):
         selected = []
         if not cores:
             # Se não há dados, exibe aviso visível
-            msg = 'Aguardando LHM...' if str(source).upper() == 'LHM' else 'Erro ao ler clocks'
+            src = str(source or '').upper()
+            if src == 'LHM' and str(lhm_status or '').lower() in ('init', 'web_ok', ''):
+                msg = 'Aguardando LHM...'
+            elif src == 'LHM':
+                msg = 'LHM indisponivel'
+            elif src.startswith('PDH'):
+                msg = 'Aguardando leitura...'
+            else:
+                msg = 'Erro ao ler clocks'
             if hybrid:
                 if 'clock_p_cores' in self._hw_detail_labels:
                     self._hw_detail_labels['clock_p_cores'].setText(msg)
@@ -6581,7 +6570,7 @@ def main():
 
     # Auto-elevação no Windows.
     # Escape opcional geral: APPEX_NO_AUTO_ELEVATE=1
-    # Escape só para debug: APPEX_NO_AUTO_ELEVATE_DEBUG=1
+    # Escape só para debug/VS Code: APPEX_NO_AUTO_ELEVATE_DEBUG=1
     elevated_flag = '--elevated'
     force_lhm_elevation = False
     try:
@@ -6593,14 +6582,17 @@ def main():
         )
     except Exception:
         force_lhm_elevation = False
+    
+    # Auto-elevação para admin (sem mostrar janelas)
     if (platform.system() == 'Windows'
             and not is_admin()
             and elevated_flag not in sys.argv):
         no_auto = os.environ.get('APPEX_NO_AUTO_ELEVATE', '').strip().lower()
         no_auto_debug = os.environ.get('APPEX_NO_AUTO_ELEVATE_DEBUG', '').strip().lower()
-        debug_mode = _is_debug_session()
-        skip_for_debug = debug_mode and no_auto_debug in ('1', 'true', 'yes', 'on')
-        if (force_lhm_elevation or no_auto not in ('1', 'true', 'yes', 'on')) and not skip_for_debug:
+        vscode_session = bool(os.environ.get('VSCODE_PID')) or bool(os.environ.get('TERM_PROGRAM', '').lower() == 'vscode')
+        debug_mode = vscode_session or bool(sys.gettrace())
+        skip_for_debug = debug_mode and no_auto_debug not in ('0', 'false', 'no', 'off')
+        if no_auto not in ('1', 'true', 'yes', 'on') and not skip_for_debug:
             if relaunch_as_admin():
                 # Após relançar com admin, encerra esta instância.
                 sys.exit(0)

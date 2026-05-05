@@ -2,13 +2,8 @@
 title APPEX OPTIMIZER — Build Script
 color 0C
 
-REM 🔥 Forçar uso da pasta do .bat
-cd /d "%~dp0"
-
-echo.
-echo  =============================================================
-echo         APPEX OPTIMIZER - BUILD PARA .EXE
-echo         Este script instala e compila o app
+if exist "tools\lhm_bridge\publish\lhm_bridge.exe" set "SENSOR_EXE=%cd%\tools\lhm_bridge\publish\lhm_bridge.exe"
+if exist "tools\lhm_bridge\publish" set "SENSOR_DIR=%cd%\tools\lhm_bridge\publish"
 echo  =============================================================
 echo.
 
@@ -116,17 +111,17 @@ if defined SENSOR_EXE (
     )
 ) else (
     echo  [AVISO] Nenhum backend de sensores foi encontrado.
-    echo  Coloque LibreHardwareMonitor.exe ou OpenHardwareMonitor.exe na pasta do projeto ou em assets\
+    echo  O helper oficial deve estar em tools\lhm_bridge\publish\lhm_bridge.exe
 )
 
 if defined SENSOR_DIR (
     echo  [OK] Copiando pasta de sensores: %SENSOR_DIR%
-    if not exist "dist\LibreHardwareMonitor" mkdir "dist\LibreHardwareMonitor"
-    xcopy /E /I /Y "%SENSOR_DIR%\*" "dist\LibreHardwareMonitor\" >nul
+    if not exist "dist\lhm_bridge" mkdir "dist\lhm_bridge"
+    xcopy /E /I /Y "%SENSOR_DIR%\*" "dist\lhm_bridge\" >nul
     if errorlevel 1 (
         echo  [AVISO] Nao foi possivel copiar a pasta de sensores.
     ) else (
-        echo  [OK] Pasta de sensores copiada para dist\LibreHardwareMonitor
+           echo  [OK] Pasta de sensores copiada para dist\lhm_bridge
     )
 )
 

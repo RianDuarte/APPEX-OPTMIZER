@@ -1,0 +1,2 @@
+c:\Users\Rian\Desktop\gamer_optimizer\tools\lhm_bridge\publish\lhm_bridge.pdb
+c:\Users\Rian\Desktop\gamer_optimizer\tools\lhm_bridge\publish\lhm_bridge.exe

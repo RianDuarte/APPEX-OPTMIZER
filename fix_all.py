@@ -94,7 +94,7 @@ for i, line in enumerate(lines):
 for i, line in enumerate(lines):
     if 'def run(self):' in line and i > 2800:
         # Find 'self._clock_reader.read()'
-        for j in range(i+1, min(i+50, len(lines)):
+        for j in range(i+1, min(i+50, len(lines))):
             if 'self._clock_reader.read()' in lines[j]:
                 # Replace with clock_reader = self._get_clock_reader()
                 lines[j] = lines[j].replace('self._clock_reader.read()', 'clock_reader.read()')
@@ -174,9 +174,11 @@ with open('main.py', 'w', encoding='utf-8') as f:
 print("Testing syntax...")
 try:
     import py_compile
-    py_compile.compile(open('main.py', encoding='utf-8').read(), 'main.py', 'exec')
+    py_compile.compile('main.py', doraise=True)
     print("✅ SYNTAX OK!")
-except SyntaxError as e:
+except Exception as e:
     print(f"❌ ERROR: {e}")
-    print(f"   Line: {e.lineno}")
-    print(f"   Text: {repr(lines[e.lineno-1]) if e.lineno-1 < len(lines) else 'out of range'}")
+    if hasattr(e, 'lineno') and e.lineno:
+        print(f"   Line: {e.lineno}")
+        idx = e.lineno - 1
+        print(f"   Text: {repr(lines[idx]) if idx < len(lines) else 'out of range'}")

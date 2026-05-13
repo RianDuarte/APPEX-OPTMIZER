@@ -2,23 +2,15 @@
     "version": "0.2.0",
     "configurations": [
         {
-            "name": "APPEX - Normal (Qt)",
+            "name": "APPEX - Admin (F5)",
             "type": "debugpy",
-            "request": "launch",
-            "program": "${workspaceFolder}/main.py",
-            "console": "integratedTerminal",
+            "request": "attach",
+            "connect": {
+                "host": "localhost",
+                "port": 5678
+            },
+            "preLaunchTask": "Start Admin Debug Server",
             "justMyCode": true
-        },
-        {
-            "name": "APPEX - Admin (UAC)",
-            "type": "debugpy",
-            "request": "launch",
-            "program": "${workspaceFolder}/main.py",
-            "console": "integratedTerminal",
-            "justMyCode": true,
-            "env": {
-                "APPEX_AUTO_ELEVATE": "1"
-            }
         }
     ]
 }

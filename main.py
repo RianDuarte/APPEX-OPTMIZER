@@ -13,6 +13,7 @@ import io
 import csv
 import json
 import math
+import html
 import time
 import shutil
 import zipfile
@@ -41,7 +42,7 @@ from PySide6.QtWidgets import (
     QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout,
     QGridLayout, QLabel, QPushButton, QFrame, QScrollArea,
     QTextEdit, QCheckBox, QTabBar, QStackedWidget, QSizePolicy,
-    QDialog, QSpacerItem, QGraphicsDropShadowEffect, QToolTip,
+    QDialog, QSpacerItem, QGraphicsDropShadowEffect, QGraphicsOpacityEffect, QToolTip,
     QProgressBar, QSplitter
 )
 from PySide6.QtCore import (
@@ -77,6 +78,26 @@ try:
 except ImportError:
     winsound = None
 
+# ─── App Metadata / Theme Constants ───────────────────────────────────────────
+
+# ─── App Metadata / Theme Constants ───────────────────────────────────────────
+APP_NAME = "APPEX OPTIMIZER"
+APP_VERSION = "0.1"
+
+RED = "#ff1f2f"
+RED2 = "#ff5163"
+RED_DIM = "#64111b"
+YELLOW = "#ffb000"
+GREEN = "#39d353"
+
+WHITE = "#f5f7fb"
+WHITE2 = "#c9c9cf"
+
+BG = "#050608"
+BG2 = "#09090b"
+GRAY = "#232327"
+GRAY2 = "#34343b"
+
 # ─── Subprocess helpers (ocultar janelas CMD) ────────────────────────────────
 _subprocess_run = subprocess.run
 _subprocess_popen = subprocess.Popen
@@ -99,75 +120,6 @@ def _hidden_subprocess_kwargs(kwargs=None):
         if 'creationflags' not in kwargs:
             kwargs['creationflags'] = subprocess.CREATE_NO_WINDOW
     return kwargs
-
-
-def _run_hidden(*args, **kwargs):
-    return _subprocess_run(*args, **_hidden_subprocess_kwargs(kwargs))
-
-
-def _popen_hidden(*args, **kwargs):
-    return _subprocess_popen(*args, **_hidden_subprocess_kwargs(kwargs))
-
-
-subprocess.run = _run_hidden
-subprocess.Popen = _popen_hidden
-
-# ─── Constants ────────────────────────────────────────────────────────────────
-APP_NAME = "APPEX OPTIMIZER"
-APP_VERSION = "v2.0 Qt"
-BG = "#050608"
-BG2 = "#09090b"
-BG3 = "#111114"
-RED = "#ff1f2f"
-RED2 = "#ff5163"
-RED_DIM = "#64111b"
-GRAY = "#232327"
-GRAY2 = "#34343b"
-WHITE = "#f5f7fb"
-WHITE2 = "#c9c9cf"
-GREEN = "#39d353"
-YELLOW = "#ffb000"
-
-
-# ─── Admin check ─────────────────────────────────────────────────────────────
-def is_admin():
-    try:
-        return ctypes.windll.shell32.IsUserAnAdmin()
-    except Exception:
-        return False
-
-
-def relaunch_as_admin():
-    """Relança o app como administrador SEM mostrar nenhuma janela."""
-    if platform.system() != 'Windows':
-        return False
-    try:
-        elevated_flag = '--elevated'
-        script_path = os.path.abspath(__file__)
-        work_dir = os.path.dirname(script_path)
-
-        if getattr(sys, 'frozen', False):
-            # Build empacotado: relança o próprio executável.
-            target = sys.executable
-            args = [a for a in sys.argv[1:] if a != elevated_flag]
-        else:
-            # No VS Code/debugpy, evita carregar argumentos transitórios do launcher.
-            target = sys.executable
-            args = [script_path]
-            if '--enforce-persistent' in sys.argv:
-                args.append('--enforce-persistent')
-
-        if elevated_flag not in args:
-            args.append(elevated_flag)
-
-        params = ' '.join(f'"{arg}"' for arg in args)
-        # SW_HIDE = 0: Não mostra nenhuma janela
-        result = ctypes.windll.shell32.ShellExecuteW(
-            None, 'runas', target, params, work_dir, 0
-        )
-        return result > 32
-    except Exception:
-        return False
 
 
 def _is_debug_session():
@@ -923,7 +875,6 @@ class Optimizer:
 
     def get_state_flags(self):
         defaults = {
-            'perf_power': False, 'perf_power_delivery': False,
             'remove_bloatware': False, 'disable_services': False,
             'perf_graphics': False, 'force_hags': False,
             'perf_input': False, 'perf_network': False,
@@ -939,47 +890,15 @@ class Optimizer:
         }
         return defaults
 
-    def apply_power_plan(self):
-        self.log("[⚡] Aplicando plano de energia máximo...", "head")
-        self.run_ps(
-            '$ultimate = "e9a42b02-d5df-448d-aa00-03f14749eb61"; '
-            '$high = "8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c"; '
-            'powercfg /setactive $ultimate 2>$null; '
-            'if ($LASTEXITCODE -ne 0) { powercfg /setactive $high 2>$null }; '
-            'powercfg /setacvalueindex SCHEME_CURRENT SUB_PROCESSOR PROCTHROTTLEMIN 100 2>$null; '
-            'powercfg /setacvalueindex SCHEME_CURRENT SUB_PROCESSOR PROCTHROTTLEMAX 100 2>$null; '
-            'powercfg /setacvalueindex SCHEME_CURRENT SUB_PROCESSOR PERFBOOSTMODE 2 2>$null; '
-            'powercfg /setacvalueindex SCHEME_CURRENT SUB_PROCESSOR PERFEPP 0 2>$null; '
-            'powercfg /setactive SCHEME_CURRENT 2>$null',
-            "Plano de energia máximo"
-        )
-        self.log("[✓] Plano de energia aplicado", "ok")
-        self.progress(10)
-
-    def apply_power_delivery_profile(self):
-        self.log("[🔋] Energia avançada CPU/GPU...", "head")
-        self.run_ps(
-            'powercfg /setacvalueindex SCHEME_CURRENT SUB_PCIEXPRESS ASPM 0 2>$null; '
-            'powercfg /setacvalueindex SCHEME_CURRENT SUB_DISK DISKIDLE 0 2>$null; '
-            'powercfg /x -standby-timeout-ac 0 2>$null; '
-            'powercfg /x -hibernate-timeout-ac 0 2>$null; '
-            'powercfg /setactive SCHEME_CURRENT 2>$null',
-            "Energia avançada"
-        )
-        self.log("[✓] PCIe/USB/disco sem economia", "ok")
-        self.progress(16)
-
     def remove_bloatware(self):
-        self.log("[🗑] Removendo bloatware...", "head")
+        self.log("[🗑] Removendo apps padrão seguros...", "head")
+        # Keep Store, WebExperience, Help and other shell-integrated components intact.
         apps = [
-            "Microsoft.XboxApp", "Microsoft.XboxGameOverlay",
-            "Microsoft.XboxGamingOverlay", "Microsoft.BingNews",
-            "Microsoft.BingWeather", "Microsoft.ZuneMusic",
-            "Microsoft.ZuneVideo", "Microsoft.People",
-            "Microsoft.WindowsMaps", "Microsoft.GetHelp",
-            "Microsoft.Getstarted", "Microsoft.WindowsFeedbackHub",
-            "Microsoft.MicrosoftSolitaireCollection", "Microsoft.SkypeApp",
-            "Clipchamp.Clipchamp", "MicrosoftWindows.Client.WebExperience",
+            "Microsoft.BingNews", "Microsoft.BingWeather",
+            "Microsoft.ZuneMusic", "Microsoft.ZuneVideo",
+            "Microsoft.People", "Microsoft.WindowsMaps",
+            "Microsoft.WindowsFeedbackHub", "Microsoft.MicrosoftSolitaireCollection",
+            "Microsoft.SkypeApp", "Clipchamp.Clipchamp",
         ]
         for app in apps:
             subprocess.run(
@@ -988,7 +907,7 @@ class Optimizer:
                  f'Get-AppxPackage -AllUsers "*{app}*" | Remove-AppxPackage -AllUsers -ErrorAction SilentlyContinue'],
                 capture_output=True, text=True, timeout=30
             )
-        self.log(f"[✓] {len(apps)} apps processados", "ok")
+        self.log(f"[✓] {len(apps)} apps seguros processados", "ok")
         self.progress(25)
 
     def disable_services(self, disable_print_spooler=False):
@@ -1053,6 +972,8 @@ Set-ItemProperty -Path $gmpath -Name "AllowAutoGameMode" -Value 1 -Force
         self.run_ps(
             'Set-ItemProperty -Path "HKLM:\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Multimedia\\SystemProfile" '
             '-Name "NetworkThrottlingIndex" -Value 0xffffffff -Force; '
+            'Set-ItemProperty -Path "HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows\\Psched" '
+            '-Name "NonBestEffortLimit" -Value 0 -Force; '
             'Set-ItemProperty -Path "HKLM:\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Multimedia\\SystemProfile" '
             '-Name "SystemResponsiveness" -Value 0 -Force',
             "Network throttle"
@@ -1092,6 +1013,34 @@ Set-ItemProperty -Path $gmpath -Name "AllowAutoGameMode" -Value 1 -Force
         )
         self.log("[✓] HAGS ativado, GPU priority max", "ok")
         self.progress(95)
+
+    def apply_fps_profile(self):
+        self.log("[🚀] Perfil FPS/frametime...", "head")
+        self.run_ps(
+            'Set-ItemProperty -Path "HKLM:\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Multimedia\\SystemProfile" '
+            '-Name "SystemResponsiveness" -Value 1 -Force -ErrorAction SilentlyContinue; '
+            'Set-ItemProperty -Path "HKLM:\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Multimedia\\SystemProfile" '
+            '-Name "NoLazyMode" -Value 1 -Force -ErrorAction SilentlyContinue; '
+            'Set-ItemProperty -Path "HKLM:\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Multimedia\\SystemProfile" '
+            '-Name "AlwaysOn" -Value 1 -Force -ErrorAction SilentlyContinue; '
+            '$p = "HKLM:\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Multimedia\\SystemProfile\\Tasks\\Low Latency"; '
+            'If (-Not (Test-Path $p)) { New-Item -Path $p -Force | Out-Null }; '
+            'Set-ItemProperty -Path $p -Name "GPU Priority" -Value 0 -Force -ErrorAction SilentlyContinue; '
+            'Set-ItemProperty -Path $p -Name "Priority" -Value 8 -Force -ErrorAction SilentlyContinue; '
+            'Set-ItemProperty -Path $p -Name "Scheduling Category" -Value "Medium" -Force -ErrorAction SilentlyContinue; '
+            'Set-ItemProperty -Path $p -Name "SFIO Priority" -Value "High" -Force -ErrorAction SilentlyContinue; '
+            'Set-ItemProperty -Path "HKLM:\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Multimedia\\SystemProfile\\Tasks\\Games" '
+            '-Name "GPU Priority" -Value 8 -Force -ErrorAction SilentlyContinue; '
+            'Set-ItemProperty -Path "HKLM:\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Multimedia\\SystemProfile\\Tasks\\Games" '
+            '-Name "Priority" -Value 6 -Force -ErrorAction SilentlyContinue; '
+            'Set-ItemProperty -Path "HKLM:\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Multimedia\\SystemProfile\\Tasks\\Games" '
+            '-Name "Scheduling Category" -Value "High" -Force -ErrorAction SilentlyContinue; '
+            'Set-ItemProperty -Path "HKLM:\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Multimedia\\SystemProfile\\Tasks\\Games" '
+            '-Name "SFIO Priority" -Value "High" -Force -ErrorAction SilentlyContinue',
+            "FPS profile"
+        )
+        self.log("[✓] Perfil FPS aplicado", "ok")
+        self.progress(98)
 
     def apply_security_tweaks(self, disable_core_isolation=False, disable_defender=False):
         self.log("[🔒] Segurança...", "head")
@@ -1156,16 +1105,14 @@ Set-ItemProperty -Path $gmpath -Name "AllowAutoGameMode" -Value 1 -Force
         self.log(f"  {datetime.now().strftime('%d/%m/%Y %H:%M:%S')}", "info")
         self.log("═" * 55, "sep")
 
-        if options.get('perf_power'):
-            self.apply_power_plan()
-        if options.get('perf_power_delivery'):
-            self.apply_power_delivery_profile()
         if options.get('remove_bloatware'):
             self.remove_bloatware()
         if options.get('disable_services'):
             self.disable_services(options.get('disable_spooler', False))
         if options.get('perf_graphics') or options.get('force_hags'):
             self.apply_gpu_scheduler()
+        if options.get('perf_fps_profile'):
+            self.apply_fps_profile()
         if options.get('perf_input') or options.get('perf_visuals'):
             self.apply_visual_tweaks()
         if options.get('perf_network'):
@@ -1200,6 +1147,35 @@ Set-ItemProperty -Path $gmpath -Name "AllowAutoGameMode" -Value 1 -Force
             'Set-ItemProperty -Path "HKCU:\\Control Panel\\Mouse" -Name "MouseThreshold1" -Value "6" -Force; '
             'Set-ItemProperty -Path "HKCU:\\Control Panel\\Mouse" -Name "MouseThreshold2" -Value "10" -Force',
             "Mouse defaults"
+        )
+        self.run_ps(
+            'Set-ItemProperty -Path "HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows\\Psched" '
+            '-Name "NonBestEffortLimit" -Value 80 -Force -ErrorAction SilentlyContinue; '
+            'Remove-ItemProperty -Path "HKLM:\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Multimedia\\SystemProfile" '
+            '-Name "NetworkThrottlingIndex" -ErrorAction SilentlyContinue; '
+            'Remove-ItemProperty -Path "HKLM:\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Multimedia\\SystemProfile" '
+            '-Name "NoLazyMode" -ErrorAction SilentlyContinue; '
+            'Remove-ItemProperty -Path "HKLM:\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Multimedia\\SystemProfile" '
+            '-Name "AlwaysOn" -ErrorAction SilentlyContinue; '
+            'Set-ItemProperty -Path "HKLM:\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Multimedia\\SystemProfile" '
+            '-Name "SystemResponsiveness" -Value 14 -Force -ErrorAction SilentlyContinue; '
+            'Set-ItemProperty -Path "HKLM:\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Multimedia\\SystemProfile\\Tasks\\Games" '
+            '-Name "GPU Priority" -Value 2 -Force -ErrorAction SilentlyContinue; '
+            'Set-ItemProperty -Path "HKLM:\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Multimedia\\SystemProfile\\Tasks\\Games" '
+            '-Name "Priority" -Value 2 -Force -ErrorAction SilentlyContinue; '
+            'Set-ItemProperty -Path "HKLM:\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Multimedia\\SystemProfile\\Tasks\\Games" '
+            '-Name "Scheduling Category" -Value "Medium" -Force -ErrorAction SilentlyContinue; '
+            'Set-ItemProperty -Path "HKLM:\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Multimedia\\SystemProfile\\Tasks\\Games" '
+            '-Name "SFIO Priority" -Value "Normal" -Force -ErrorAction SilentlyContinue; '
+            'Remove-ItemProperty -Path "HKLM:\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Multimedia\\SystemProfile\\Tasks\\Low Latency" '
+            '-Name "GPU Priority" -ErrorAction SilentlyContinue; '
+            'Remove-ItemProperty -Path "HKLM:\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Multimedia\\SystemProfile\\Tasks\\Low Latency" '
+            '-Name "Priority" -ErrorAction SilentlyContinue; '
+            'Remove-ItemProperty -Path "HKLM:\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Multimedia\\SystemProfile\\Tasks\\Low Latency" '
+            '-Name "Scheduling Category" -ErrorAction SilentlyContinue; '
+            'Remove-ItemProperty -Path "HKLM:\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Multimedia\\SystemProfile\\Tasks\\Low Latency" '
+            '-Name "SFIO Priority" -ErrorAction SilentlyContinue',
+            "Network defaults"
         )
         for svc in ['wuauserv', 'WaaSMedicSvc', 'UsoSvc', 'DoSvc']:
             subprocess.run(['sc', 'config', svc, 'start=', 'demand'], capture_output=True, timeout=10)
@@ -1387,14 +1363,142 @@ class HelpBadge(QLabel):
         self.setGraphicsEffect(shadow)
         self.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
         self.setMouseTracking(True)
+        self.setAttribute(Qt.WidgetAttribute.WA_Hover, True)
 
+        # Timer to delay tooltip show slightly to avoid flicker
+        self._tooltip_timer = QTimer(self)
+        self._tooltip_timer.setSingleShot(True)
+        self._tooltip_timer.setInterval(160)
+        self._tooltip_timer.timeout.connect(self._show_tooltip)
+        
     def enterEvent(self, event):
-        QToolTip.showText(QCursor.pos(), self._tooltip_text, self)
+        # Start timer to show tooltip shortly after hover enters
+        try:
+            self._tooltip_timer.start()
+        except Exception:
+            pass
         super().enterEvent(event)
 
     def leaveEvent(self, event):
-        QToolTip.hideText()
+        # Stop pending show and hide any visible tooltip
+        try:
+            if hasattr(self, '_tooltip_timer') and self._tooltip_timer.isActive():
+                self._tooltip_timer.stop()
+            if hasattr(self, '_tooltip_widget') and self._tooltip_widget:
+                try:
+                    self._tooltip_widget.hide_with_fade()
+                except Exception:
+                    self._tooltip_widget.hide()
+                    self._tooltip_widget.deleteLater()
+                self._tooltip_widget = None
+        except Exception:
+            pass
         super().leaveEvent(event)
+
+    def _show_tooltip(self):
+        try:
+            text = html.escape(self._tooltip_text).replace('\n', '<br/>')
+            html_text = f"<div style='line-height:1.25; color: {WHITE};'>{text}</div>"
+            if hasattr(self, '_tooltip_widget') and self._tooltip_widget:
+                try:
+                    self._tooltip_widget._label.setText(html_text)
+                    anchor = self.mapToGlobal(self.rect().center())
+                    self._tooltip_widget.show_at(anchor)
+                    return
+                except Exception:
+                    try:
+                        self._tooltip_widget.deleteLater()
+                    except Exception:
+                        pass
+            self._tooltip_widget = TooltipWidget(html_text)
+            anchor = self.mapToGlobal(self.rect().center())
+            self._tooltip_widget.show_at(anchor)
+        except Exception:
+            QToolTip.showText(QCursor.pos(), self._tooltip_text, self)
+
+
+class TooltipWidget(QWidget):
+    def __init__(self, text: str, parent=None):
+        super().__init__(parent, Qt.WindowType.ToolTip)
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        self.setWindowFlags(Qt.ToolTip | Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint)
+
+        self._label = QLabel(text, self)
+        self._label.setWordWrap(True)
+        self._label.setTextFormat(Qt.TextFormat.RichText)
+        self._label.setStyleSheet(
+            f"background-color: rgba(18,18,20,0.98); color: {WHITE};"
+            "padding: 10px; border-radius: 8px;"
+        )
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.addWidget(self._label)
+
+        shadow = QGraphicsDropShadowEffect(self)
+        shadow.setBlurRadius(20)
+        shadow.setColor(QColor(0, 0, 0, 160))
+        shadow.setOffset(0, 6)
+        self._label.setGraphicsEffect(shadow)
+
+        # Opacity effect + animations
+        self._opacity_effect = QGraphicsOpacityEffect(self)
+        self._opacity_effect.setOpacity(0.0)
+        self.setGraphicsEffect(self._opacity_effect)
+
+        self._fade_in = QPropertyAnimation(self._opacity_effect, b"opacity")
+        self._fade_in.setDuration(180)
+        self._fade_in.setStartValue(0.0)
+        self._fade_in.setEndValue(1.0)
+        self._fade_in.setEasingCurve(QEasingCurve.InOutQuad)
+
+        self._fade_out = QPropertyAnimation(self._opacity_effect, b"opacity")
+        self._fade_out.setDuration(180)
+        self._fade_out.setStartValue(1.0)
+        self._fade_out.setEndValue(0.0)
+        self._fade_out.setEasingCurve(QEasingCurve.InOutQuad)
+        self._fade_out.finished.connect(self._on_fade_out_finished)
+
+        self._is_showing = False
+
+    def show_at(self, global_pos: QPoint):
+        # Position tooltip offset from an anchor point (compute after sizing)
+        self.adjustSize()
+        w = self.width()
+        h = self.height()
+        # Prefer to place to the right of the anchor, centered vertically
+        x = global_pos.x() + 12
+        y = global_pos.y() - (h // 2)
+        # Keep on-screen (basic clamp)
+        screen = QGuiApplication.primaryScreen().availableGeometry()
+        if x + w > screen.right() - 8:
+            x = global_pos.x() - w - 12
+        if y < screen.top() + 8:
+            y = screen.top() + 8
+        if y + h > screen.bottom() - 8:
+            y = screen.bottom() - h - 8
+        self.move(x, y)
+        if hasattr(self, '_fade_out') and self._fade_out.state() == QPropertyAnimation.Running:
+            self._fade_out.stop()
+        self.show()
+        if hasattr(self, '_fade_in'):
+            self._fade_in.start()
+        self._is_showing = True
+
+    def hide_with_fade(self):
+        if self._fade_in.state() == QPropertyAnimation.Running:
+            self._fade_in.stop()
+        if self._fade_out.state() != QPropertyAnimation.Running:
+            self._fade_out.start()
+
+    def _on_fade_out_finished(self):
+        try:
+            self.hide()
+            self.deleteLater()
+        except Exception:
+            pass
+    
 
 
 class HoverButton(QPushButton):
@@ -1692,41 +1796,9 @@ class InputLagWorker(QThread):
     def run(self):
         apply_steps = [
             (
-                'Plano Ultimate Performance (se disponível)',
-                '$u = (powercfg -list | Select-String -Pattern "Ultimate Performance").ToString(); '
-                'if ($u) { $guid = ($u -replace ".*:\\s*", "" -replace "\\s*\\(.*", "").Trim(); powercfg -setactive $guid } '
-                'else { powercfg -setactive SCHEME_MIN }'
-            ),
-            (
-                'CPU 100% min/max (sem throttling)',
-                'powercfg /setacvalueindex SCHEME_CURRENT SUB_PROCESSOR PROCTHROTTLEMIN 100; '
-                'powercfg /setacvalueindex SCHEME_CURRENT SUB_PROCESSOR PROCTHROTTLEMAX 100; '
-                'powercfg /setdcvalueindex SCHEME_CURRENT SUB_PROCESSOR PROCTHROTTLEMIN 100; '
-                'powercfg /setdcvalueindex SCHEME_CURRENT SUB_PROCESSOR PROCTHROTTLEMAX 100; '
-                'powercfg /setactive SCHEME_CURRENT'
-            ),
-            (
-                'Desabilitar C-States (CPU nunca dorme)',
-                'powercfg /setacvalueindex SCHEME_CURRENT SUB_PROCESSOR CSTATE 0; '
-                'powercfg /setdcvalueindex SCHEME_CURRENT SUB_PROCESSOR CSTATE 0; '
-                'powercfg /setactive SCHEME_CURRENT'
-            ),
-            (
-                'Core Parking 100% (todos cores ativos)',
-                'powercfg /setacvalueindex SCHEME_CURRENT SUB_PROCESSOR CPMINCORES 100; '
-                'powercfg /setdcvalueindex SCHEME_CURRENT SUB_PROCESSOR CPMINCORES 100; '
-                'powercfg /setactive SCHEME_CURRENT'
-            ),
-            (
                 'USB Polling 1000Hz (1ms latency)',
                 'Set-ItemProperty -Path "HKLM:\\SYSTEM\\CurrentControlSet\\Services\\usbhid\\Parameters" '
                 '-Name "PollInterval" -Type DWord -Value 1 -Force -ErrorAction SilentlyContinue'
-            ),
-            (
-                'USB Selective Suspend OFF',
-                'powercfg /setacvalueindex SCHEME_CURRENT SUB_USB USBSELECTIVE 0; '
-                'powercfg /setdcvalueindex SCHEME_CURRENT SUB_USB USBSELECTIVE 0; '
-                'powercfg /setactive SCHEME_CURRENT'
             ),
             (
                 'Desativar aceleração do mouse (raw input)',
@@ -1773,11 +1845,6 @@ class InputLagWorker(QThread):
                 '}'
             ),
             (
-                'Desativar Power Throttling do Windows',
-                'New-Item -Path "HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Power\\PowerThrottling" -Force | Out-Null; '
-                'Set-ItemProperty -Path "HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Power\\PowerThrottling" -Name "PowerThrottlingOff" -Type DWord -Value 1 -Force'
-            ),
-            (
                 'Prioridade HIGH para jogo/emulador em execução',
                 '$targets = @("HD-Player","AppPlayer","AndroidEmulatorEn","dnplayer","NemuPlayer","aow_exe","VALORANT-Win64-Shipping","valorant"); '
                 'Get-Process -ErrorAction SilentlyContinue | Where-Object { $targets -contains $_.ProcessName } | ForEach-Object { '
@@ -1793,39 +1860,9 @@ class InputLagWorker(QThread):
 
         revert_steps = [
             (
-                'Restaurar plano de energia padrão',
-                'powercfg -setactive SCHEME_BALANCED'
-            ),
-            (
-                'Restaurar CPU throttling padrão',
-                'powercfg /setacvalueindex SCHEME_CURRENT SUB_PROCESSOR PROCTHROTTLEMIN 5; '
-                'powercfg /setacvalueindex SCHEME_CURRENT SUB_PROCESSOR PROCTHROTTLEMAX 100; '
-                'powercfg /setdcvalueindex SCHEME_CURRENT SUB_PROCESSOR PROCTHROTTLEMIN 5; '
-                'powercfg /setdcvalueindex SCHEME_CURRENT SUB_PROCESSOR PROCTHROTTLEMAX 50; '
-                'powercfg /setactive SCHEME_CURRENT'
-            ),
-            (
-                'Restaurar C-States padrão',
-                'powercfg /setacvalueindex SCHEME_CURRENT SUB_PROCESSOR CSTATE 1; '
-                'powercfg /setdcvalueindex SCHEME_CURRENT SUB_PROCESSOR CSTATE 1; '
-                'powercfg /setactive SCHEME_CURRENT'
-            ),
-            (
-                'Restaurar Core Parking padrão',
-                'powercfg /setacvalueindex SCHEME_CURRENT SUB_PROCESSOR CPMINCORES 0; '
-                'powercfg /setdcvalueindex SCHEME_CURRENT SUB_PROCESSOR CPMINCORES 0; '
-                'powercfg /setactive SCHEME_CURRENT'
-            ),
-            (
                 'USB Polling Rate padrão',
                 'Remove-ItemProperty -Path "HKLM:\\SYSTEM\\CurrentControlSet\\Services\\usbhid\\Parameters" '
                 '-Name "PollInterval" -Force -ErrorAction SilentlyContinue'
-            ),
-            (
-                'USB Selective Suspend ATIVADO',
-                'powercfg /setacvalueindex SCHEME_CURRENT SUB_USB USBSELECTIVE 1; '
-                'powercfg /setdcvalueindex SCHEME_CURRENT SUB_USB USBSELECTIVE 1; '
-                'powercfg /setactive SCHEME_CURRENT'
             ),
             (
                 'Restaurar aceleração do mouse padrão',
@@ -3083,6 +3120,8 @@ class ApexOptimizerWindow(QMainWindow):
         app_base = os.path.dirname(os.path.abspath(sys.argv[0]))
         local_base = os.path.dirname(os.path.abspath(__file__))
         candidates = [
+            'assets/logo_opções.png',
+            'logo_opções.png',
             'apex_optimize_logo_transparent.png',
             'assets/apex_optimize_logo_transparent.png',
             'apex_optimize_logo.png',
@@ -3098,6 +3137,71 @@ class ApexOptimizerWindow(QMainWindow):
                 if os.path.isfile(p):
                     return p
         return None
+
+    def _load_transparent_logo_pixmap(self, path: str, target_width: int, target_height: int) -> QPixmap:
+        pixmap = QPixmap(path)
+        if pixmap.isNull():
+            return QPixmap()
+
+        image = pixmap.toImage().convertToFormat(QImage.Format.Format_ARGB32)
+        width = image.width()
+        height = image.height()
+        visited = [False] * (width * height)
+        queue = []
+
+        def _enqueue(x, y):
+            if x < 0 or y < 0 or x >= width or y >= height:
+                return
+            idx = y * width + x
+            if visited[idx]:
+                return
+            pixel = image.pixelColor(x, y)
+            if pixel.red() > 18 or pixel.green() > 18 or pixel.blue() > 18:
+                return
+            visited[idx] = True
+            queue.append((x, y))
+
+        for x in range(width):
+            _enqueue(x, 0)
+            _enqueue(x, height - 1)
+        for y in range(height):
+            _enqueue(0, y)
+            _enqueue(width - 1, y)
+
+        head = 0
+        while head < len(queue):
+            x, y = queue[head]
+            head += 1
+            pixel = image.pixelColor(x, y)
+            pixel.setAlpha(0)
+            image.setPixelColor(x, y, pixel)
+            _enqueue(x + 1, y)
+            _enqueue(x - 1, y)
+            _enqueue(x, y + 1)
+            _enqueue(x, y - 1)
+
+        bounds = image.rect()
+        min_x = width
+        min_y = height
+        max_x = -1
+        max_y = -1
+        for y in range(height):
+            for x in range(width):
+                if image.pixelColor(x, y).alpha() > 0:
+                    min_x = min(min_x, x)
+                    min_y = min(min_y, y)
+                    max_x = max(max_x, x)
+                    max_y = max(max_y, y)
+        if max_x >= min_x and max_y >= min_y:
+            bounds = QRect(min_x, min_y, max_x - min_x + 1, max_y - min_y + 1)
+
+        cleaned = QPixmap.fromImage(image.copy(bounds))
+        return cleaned.scaled(
+            target_width,
+            target_height,
+            Qt.AspectRatioMode.KeepAspectRatio,
+            Qt.TransformationMode.SmoothTransformation,
+        )
 
     # ── Window Chrome ─────────────────────────────────────────────────────────
     def _build_ui(self):
@@ -3160,16 +3264,11 @@ class ApexOptimizerWindow(QMainWindow):
         layout.setSpacing(0)
 
         # Logo
-        logo_path = self._find_logo_path()
-        if logo_path and os.path.isfile(logo_path):
+        logo_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'assets', 'apex_optimize_logo_transparent.png')
+        if os.path.isfile(logo_path):
             logo_label = QLabel()
-            pixmap = QPixmap(logo_path)
-            if not pixmap.isNull():
-                scaled = pixmap.scaled(
-                    60, 60,
-                    Qt.AspectRatioMode.KeepAspectRatio,
-                    Qt.TransformationMode.SmoothTransformation
-                )
+            scaled = self._load_transparent_logo_pixmap(logo_path, 60, 60)
+            if not scaled.isNull():
                 logo_label.setPixmap(scaled)
                 logo_label.setFixedSize(68, 68)
                 layout.addWidget(logo_label)
@@ -3377,7 +3476,7 @@ class ApexOptimizerWindow(QMainWindow):
         self._tab_buttons = []
         tabs = [
             ('INÍCIO', 0), ('HARDWARE', 1), ('DRIVERS', 2),
-            ('APLICAR', 3), ('LOG', 4), ('OPÇÕES', 5),
+            ('APLICAR', 3), ('LOG', 4), ('SOBRE', 5),
         ]
 
         for label, idx in tabs:
@@ -3527,7 +3626,7 @@ class ApexOptimizerWindow(QMainWindow):
         wl.addWidget(title)
 
         subtitle = QLabel(
-            "Otimização automática com IA local para máximo FPS em jogos competitivos."
+            "Ajustes automáticos de desempenho, latência e estabilidade para jogos competitivos."
         )
         subtitle.setFont(QFont("Segoe UI", 13))
         subtitle.setStyleSheet(f"color: {WHITE2}; background: transparent;")
@@ -3645,30 +3744,31 @@ class ApexOptimizerWindow(QMainWindow):
             title_layout.setSpacing(0)
 
             t = QLabel(title_text)
-            t.setFont(QFont("Consolas", 11))
-            t.setStyleSheet(f"color: {WHITE2}; background: transparent;")
+            t.setFont(QFont("Consolas", 11, QFont.Weight.Bold))
+            t.setStyleSheet(f"color: {color}; background: transparent;")
             title_layout.addWidget(t)
-            if tooltip:
-                title_layout.addWidget(HelpBadge("?", tooltip))
+            title_layout.addWidget(HelpBadge("?", tooltip))
             title_layout.addStretch(1)
+
+            title_row.setFixedHeight(22)
             cl.addWidget(title_row)
 
             if key == 'input_lag':
-                lag_lbl = QLabel("Calculando...")
-                lag_lbl.setFont(QFont("Consolas", 13, QFont.Weight.Bold))
-                lag_lbl.setStyleSheet(f"color: {YELLOW}; background: transparent;")
+                lag_lbl = QLabel(val_text)
+                lag_lbl.setFont(QFont("Consolas", 18, QFont.Weight.Bold))
+                lag_lbl.setStyleSheet(f"color: {color}; background: transparent;")
                 cl.addWidget(lag_lbl)
                 self._input_lag_value_label = lag_lbl
 
                 btn_lag = HoverButton("🎯  APLICAR LATÊNCIA")
-                btn_lag.set_colors("#8f1021", "#b5152c", "#000", "#000")
+                btn_lag.set_colors("#8f1021", "#b5152c", WHITE, WHITE)
                 btn_lag.setFont(QFont("Consolas", 11, QFont.Weight.Bold))
                 btn_lag.clicked.connect(self._on_inputlag_opt_click)
                 cl.addWidget(btn_lag)
                 self._input_lag_btn = btn_lag
 
                 revert_btn = HoverButton("↶  REVERTER MUDANÇAS")
-                revert_btn.set_colors("#444444", "#555555", "#e8e8e8", "#ffffff")
+                revert_btn.set_colors("#444444", "#555555", WHITE, WHITE)
                 revert_btn.setFont(QFont("Consolas", 11, QFont.Weight.Bold))
                 revert_btn.clicked.connect(self._on_inputlag_revert_click)
                 cl.addWidget(revert_btn)
@@ -3679,49 +3779,44 @@ class ApexOptimizerWindow(QMainWindow):
                 )
                 hint.setFont(QFont("Consolas", 10))
                 hint.setWordWrap(True)
-                hint.setStyleSheet(f"color: {WHITE2}; background: transparent;")
+                hint.setStyleSheet(f"color: {WHITE}; background: transparent;")
                 cl.addWidget(hint)
                 self._input_lag_hint_label = hint
 
-                # Desenha imediatamente a estimativa atual do card.
                 self._update_input_lag_card()
+            else:
+                v = QLabel(val_text)
+                v.setFont(QFont("Consolas", 18, QFont.Weight.Bold))
+                v.setStyleSheet(f"color: {color}; background: transparent;")
+                cl.addWidget(v)
+                self._stat_value_labels[key] = v
 
-                right_layout.addWidget(card)
-                continue
+                if key == 'ram_usage':
+                    btn_ram = HoverButton("🧠  LIBERAR RAM AGORA")
+                    btn_ram.set_colors(YELLOW, "#ffd45c", "#000", "#000")
+                    btn_ram.setFont(QFont("Consolas", 11, QFont.Weight.Bold))
+                    btn_ram.clicked.connect(self._on_ram_relief)
+                    cl.addWidget(btn_ram)
+                    self._btn_ram_relief = btn_ram
 
-            v = QLabel(val_text)
-            v.setFont(QFont("Consolas", 18, QFont.Weight.Bold))
-            v.setStyleSheet(f"color: {color}; background: transparent;")
-            cl.addWidget(v)
-            self._stat_value_labels[key] = v
+                    self._ram_relief_hint_label = QLabel("Sem fechar apps. Ajuste seguro de memória.")
+                    self._ram_relief_hint_label.setFont(QFont("Consolas", 10))
+                    self._ram_relief_hint_label.setWordWrap(True)
+                    self._ram_relief_hint_label.setStyleSheet(f"color: {WHITE}; background: transparent;")
+                    cl.addWidget(self._ram_relief_hint_label)
+                elif key == 'boot_time':
+                    btn_boot = HoverButton("🚀  APLICAR BOOT")
+                    btn_boot.set_colors("#8f1021", "#b5152c", WHITE, WHITE)
+                    btn_boot.setFont(QFont("Consolas", 11, QFont.Weight.Bold))
+                    btn_boot.clicked.connect(self._on_boot_opt_click)
+                    cl.addWidget(btn_boot)
+                    self._boot_opt_btn = btn_boot
 
-            # Botões especiais
-            if key == 'ram_usage':
-                btn_ram = HoverButton("🧠  LIBERAR RAM AGORA")
-                btn_ram.set_colors(YELLOW, "#ffd45c", "#000", "#000")
-                btn_ram.setFont(QFont("Consolas", 11, QFont.Weight.Bold))
-                btn_ram.clicked.connect(self._on_ram_relief)
-                cl.addWidget(btn_ram)
-                self._btn_ram_relief = btn_ram
-
-                self._ram_relief_hint_label = QLabel("Sem fechar apps. Ajuste seguro de memória.")
-                self._ram_relief_hint_label.setFont(QFont("Consolas", 10))
-                self._ram_relief_hint_label.setWordWrap(True)
-                self._ram_relief_hint_label.setStyleSheet(f"color: {WHITE2}; background: transparent;")
-                cl.addWidget(self._ram_relief_hint_label)
-            elif key == 'boot_time':
-                btn_boot = HoverButton("🚀  APLICAR BOOT")
-                btn_boot.set_colors("#8f1021", "#b5152c", "#f5f7fb", "#ffffff")
-                btn_boot.setFont(QFont("Consolas", 11, QFont.Weight.Bold))
-                btn_boot.clicked.connect(self._on_boot_opt_click)
-                cl.addWidget(btn_boot)
-                self._boot_opt_btn = btn_boot
-
-                self._boot_opt_hint_label = QLabel("Ajuste seguro de inicialização do Windows.")
-                self._boot_opt_hint_label.setFont(QFont("Consolas", 11))
-                self._boot_opt_hint_label.setWordWrap(True)
-                self._boot_opt_hint_label.setStyleSheet(f"color: {WHITE2}; background: transparent;")
-                cl.addWidget(self._boot_opt_hint_label)
+                    self._boot_opt_hint_label = QLabel("Ajuste seguro de inicialização do Windows.")
+                    self._boot_opt_hint_label.setFont(QFont("Consolas", 11))
+                    self._boot_opt_hint_label.setWordWrap(True)
+                    self._boot_opt_hint_label.setStyleSheet(f"color: {WHITE}; background: transparent;")
+                    cl.addWidget(self._boot_opt_hint_label)
 
             right_layout.addWidget(card)
 
@@ -3792,45 +3887,6 @@ class ApexOptimizerWindow(QMainWindow):
 
         self._pages.addWidget(page)
 
-    def _on_click_start_lhm(self):
-        """Handler para botão que tenta iniciar o LibreHardwareMonitor com elevação e aguarda o webserver."""
-        import threading
-
-        def _worker():
-            try:
-                if getattr(self, '_lhm_start_button', None):
-                    self._lhm_start_button.setEnabled(False)
-            except Exception:
-                pass
-
-            ok = False
-            try:
-                    ok = False
-            except Exception:
-                ok = False
-
-            try:
-                if getattr(self, '_live_worker', None):
-                    self._live_worker.recheck_lhm()
-            except Exception:
-                pass
-
-            try:
-                lbl = getattr(self, '_lhm_status_label', None)
-                if lbl is not None:
-                    txt = "LHM: OK" if ok else "LHM: falha ao iniciar"
-                    lbl.setText(txt)
-            except Exception:
-                pass
-
-            try:
-                if getattr(self, '_lhm_start_button', None):
-                    self._lhm_start_button.setEnabled(True)
-            except Exception:
-                pass
-
-        threading.Thread(target=_worker, daemon=True).start()
-
     # ═══════════════════════════════════════════════════════════════════════════
     # ─── PAGE: HARDWARE ANALYZE ──────────────────────────────────────────────
     # ═══════════════════════════════════════════════════════════════════════════
@@ -3871,33 +3927,6 @@ class ApexOptimizerWindow(QMainWindow):
             f"border-top: 2px solid {RED};"
         )
         layout.addWidget(subtitle)
-
-        # LHM status (start is automatic; no manual click required)
-        try:
-            hbox = QHBoxLayout()
-            hbox.setSpacing(8)
-            lbl = QLabel("LHM: desconhecido")
-            lbl.setFont(QFont("Consolas", 10))
-            lbl.setStyleSheet(f"color: {WHITE}; background: transparent;")
-            hbox.addWidget(lbl)
-
-            # Debug start button: launches visible LHM and opens the debug log.
-            try:
-                btn = HoverButton("Iniciar LHM (debug)")
-                btn.setFont(QFont("Consolas", 10))
-                btn.set_colors(YELLOW, "#ffd45c")
-                btn.clicked.connect(lambda: threading.Thread(target=self._on_lhm_debug_start, daemon=True).start())
-                hbox.addWidget(btn)
-                self._lhm_start_button = btn
-            except Exception:
-                self._lhm_start_button = None
-
-            hbox.addStretch(1)
-
-            layout.addLayout(hbox)
-            self._lhm_status_label = lbl
-        except Exception:
-            pass
 
         self._hw_detail_labels = {}
         self._hw_detail_title_labels = {}
@@ -4111,49 +4140,72 @@ class ApexOptimizerWindow(QMainWindow):
         layout.addWidget(batch_row)
 
         # ── Optimization modules ──
-        modules_safe = [
-            ('perf_power', '⚡ Plano de energia máximo',
-             'CPU 100%, boost agressivo, core parking off'),
-            ('perf_power_delivery', '🔋 Energia avançada CPU/GPU',
-             'PCIe ASPM off, USB suspend off, disco sem idle'),
-            ('remove_bloatware', '🗑 Remover apps inúteis',
-             'Xbox, Clipchamp, Bing, OneDrive, Copilot'),
-            ('disable_services', '⚙️ Desativar serviços desnecessários',
-             'SysMain, WSearch, DiagTrack, Xbox services'),
-            ('perf_graphics', '🎮 Prioridade GPU/CPU para jogos',
-             'GPU Priority 8, Scheduling High, SFIO High'),
-            ('force_hags', '🖥 Forçar HAGS (Hardware GPU Scheduling)',
-             'HwSchMode=2 para GPUs compatíveis'),
-            ('perf_input', '🖱️ Perfil de input (baixa latência)',
-             'Mouse raw, Game Mode ON, GameDVR OFF'),
-            ('perf_network', '🌐 Rede otimizada para jogos',
-             'Throttle off, TCP tweaks, SystemResponsiveness=0'),
-            ('perf_timer', '⏱ Timer de baixa latência',
-             'Dynamic tick off, platform clock off'),
-            ('perf_nic', '📡 Baixa latência na NIC',
-             'Interrupt Moderation disabled'),
-            ('perf_tcp_latency', '🔗 TCP low-latency (Nagle OFF)',
-             'TcpAckFrequency=1, TCPNoDelay=1'),
-            ('perf_kernel_sched', '🧠 Escalonador do kernel',
-             'Win32PrioritySeparation=38'),
-            ('perf_mpo_fix', '🎯 Correção MPO (anti-stutter)',
-             'OverlayTestMode=5'),
-            ('perf_storage', '💾 Limpeza de temporários e memória',
-             'Temp clean, last access off, compact OS off'),
-            ('perf_bg_policies', '🧱 Políticas agressivas de background',
-             'Delivery Optimization, telemetria, WER off'),
-            ('perf_startup', '🚀 Limpeza segura de inicialização',
-             'OneDrive, Copilot, Widgets desativados no startup'),
-            ('perf_diag_tasks', '🧪 Tarefas de diagnóstico/telemetria',
-             'Compatibility Appraiser, CEIP, DiskDiag off'),
-            ('perf_optional_features', '🧩 Recursos de virtualização',
-             'Hyper-V, Sandbox, VMP, WSL desativados'),
-            ('perf_nic_power', '🔌 Energia agressiva da NIC',
-             'AllowComputerToTurnOff=Disabled'),
-            ('perf_legacy_components', '📦 Componentes legados',
-             'WordPad removido, RDP desativado'),
-            ('perf_visuals', '🎨 Efeitos visuais performance',
-             'Animações off, VisualFX=2, TaskbarAnimations=0'),
+        module_categories = [
+            (
+                "SISTEMA E LIMPEZA",
+                [
+                    ('remove_bloatware', '🗑 Remover apps padrão seguros',
+                     'Remove apps opcionais sem tocar na Store, Widgets ou componentes do shell'),
+                    ('perf_storage', '💾 Limpeza de temporários e memória',
+                     'Temp clean, last access off, compact OS off'),
+                    ('perf_legacy_components', '📦 Componentes legados',
+                     'WordPad removido, RDP desativado'),
+                    ('perf_optional_features', '🧩 Recursos de virtualização',
+                     'Hyper-V, Sandbox, VMP, WSL desativados'),
+                ],
+            ),
+            (
+                "SERVIÇOS E INICIALIZAÇÃO",
+                [
+                    ('disable_services', '⚙️ Desativar serviços desnecessários',
+                     'SysMain, WSearch, DiagTrack, Xbox services'),
+                    ('perf_bg_policies', '🧱 Políticas agressivas de background',
+                     'Delivery Optimization, telemetria, WER off'),
+                    ('perf_startup', '🚀 Limpeza segura de inicialização',
+                     'OneDrive, Copilot, Widgets desativados no startup'),
+                    ('perf_diag_tasks', '🧪 Tarefas de diagnóstico/telemetria',
+                     'Compatibility Appraiser, CEIP, DiskDiag off'),
+                ],
+            ),
+            (
+                "LATÊNCIA E INPUT",
+                [
+                    ('perf_input', '🖱️ Perfil de input (baixa latência)',
+                     'Mouse raw, Game Mode ON, GameDVR OFF'),
+                    ('perf_timer', '⏱ Timer de baixa latência',
+                     'Dynamic tick off, platform clock off'),
+                    ('perf_tcp_latency', '🔗 TCP low-latency (Nagle OFF)',
+                     'TcpAckFrequency=1, TCPNoDelay=1'),
+                    ('perf_kernel_sched', '🧠 Escalonador do kernel',
+                     'Win32PrioritySeparation=38'),
+                ],
+            ),
+            (
+                "REDE E NÍVEL DE INTERFACE",
+                [
+                    ('perf_network', '🌐 Rede otimizada para jogos',
+                     'Throttle off, TCP tweaks, SystemResponsiveness=0'),
+                    ('perf_nic', '📡 Baixa latência na NIC',
+                     'Interrupt Moderation disabled'),
+                    ('perf_nic_power', '🔌 Energia agressiva da NIC',
+                     'AllowComputerToTurnOff=Disabled'),
+                ],
+            ),
+            (
+                "GPU, EXIBIÇÃO E ESTABILIDADE",
+                [
+                    ('perf_graphics', '🎮 Prioridade GPU/CPU para jogos',
+                     'GPU Priority 8, Scheduling High, SFIO High'),
+                    ('force_hags', '🖥 Forçar HAGS (Hardware GPU Scheduling)',
+                     'HwSchMode=2 para GPUs compatíveis'),
+                    ('perf_fps_profile', '🚀 Perfil FPS / frametime',
+                     'SystemResponsiveness=1, NoLazyMode=1, AlwaysOn=1, Low Latency task'),
+                    ('perf_mpo_fix', '🎯 Correção MPO (anti-stutter)',
+                     'OverlayTestMode=5'),
+                    ('perf_visuals', '🎨 Efeitos visuais performance',
+                     'Animações off, VisualFX=2, TaskbarAnimations=0'),
+                ],
+            ),
         ]
 
         modules_danger = [
@@ -4167,27 +4219,32 @@ class ApexOptimizerWindow(QMainWindow):
              '⚠ RISCO DE SEGURANÇA ELEVADO'),
         ]
 
-        # Safe modules section
-        safe_title = QLabel("MÓDULOS SEGUROS")
-        safe_title.setFont(QFont("Consolas", 12, QFont.Weight.Bold))
-        safe_title.setStyleSheet(f"color: {GREEN}; background: transparent;")
-        layout.addWidget(safe_title)
-
-        safe_grid = QWidget()
-        safe_grid.setStyleSheet("background: transparent;")
-        safe_grid_layout = QGridLayout(safe_grid)
-        safe_grid_layout.setSpacing(6)
-
         self._opt_checkboxes = {}
-        for i, (key, label, desc) in enumerate(modules_safe):
-            cb = StyledCheckBox(label, key)
-            cb.setToolTip(desc)
-            self._opt_checkboxes[key] = cb
-            row = i // 2
-            col = i % 2
-            safe_grid_layout.addWidget(cb, row, col)
+        def add_module_category(title_text, modules, title_color):
+            cat_title = QLabel(title_text)
+            cat_title.setFont(QFont("Consolas", 12, QFont.Weight.Bold))
+            cat_title.setStyleSheet(f"color: {title_color}; background: transparent;")
+            layout.addWidget(cat_title)
 
-        layout.addWidget(safe_grid)
+            cat_grid = QWidget()
+            cat_grid.setStyleSheet("background: transparent;")
+            cat_grid_layout = QGridLayout(cat_grid)
+            cat_grid_layout.setSpacing(6)
+
+            for i, (key, label, desc) in enumerate(modules):
+                cb = StyledCheckBox(label, key)
+                cb.setToolTip(desc)
+                cb.stateChanged.connect(lambda *_: self._refresh_opt_status_label())
+                self._opt_checkboxes[key] = cb
+                row = i // 2
+                col = i % 2
+                cat_grid_layout.addWidget(cb, row, col)
+
+            layout.addWidget(cat_grid)
+
+        for idx, (category_title, modules) in enumerate(module_categories):
+            category_color = [GREEN, RED2, YELLOW, WHITE2, RED][idx % 5]
+            add_module_category(category_title, modules, category_color)
 
         # Danger modules section
         danger_title = QLabel("⚠ MÓDULOS AVANÇADOS (RISCO)")
@@ -4203,6 +4260,7 @@ class ApexOptimizerWindow(QMainWindow):
         for i, (key, label, desc) in enumerate(modules_danger):
             cb = StyledCheckBox(label, key)
             cb.setToolTip(desc)
+            cb.stateChanged.connect(lambda *_: self._refresh_opt_status_label())
             self._opt_checkboxes[key] = cb
             row = i // 2
             col = i % 2
@@ -4237,6 +4295,8 @@ class ApexOptimizerWindow(QMainWindow):
         self._opt_progress = AnimatedProgressBar()
         self._opt_progress.hide()
         layout.addWidget(self._opt_progress)
+
+        self._refresh_opt_status_label()
 
         layout.addStretch(1)
 
@@ -4319,7 +4379,7 @@ class ApexOptimizerWindow(QMainWindow):
         layout.setSpacing(12)
 
         # Title
-        title = QLabel("⚙️ OPÇÕES")
+        title = QLabel("⚙️ SOBRE")
         title.setFont(QFont("Segoe UI Semibold", 20))
         title.setStyleSheet(f"color: {RED}; background: transparent;")
         layout.addWidget(title)
@@ -4327,23 +4387,41 @@ class ApexOptimizerWindow(QMainWindow):
         # About card
         about_card = CardWidget(RED, "#0b0b0d")
         al = about_card.content_layout()
+        al.setSpacing(10)
+        al.setContentsMargins(18, 16, 18, 16)
+        hero = QHBoxLayout()
+        hero.setSpacing(16)
+        hero.setContentsMargins(0, 0, 0, 0)
 
-        about_title = QLabel(f"{APP_NAME} {APP_VERSION}")
-        about_title.setFont(QFont("Segoe UI Semibold", 16))
-        about_title.setStyleSheet(f"color: {RED}; background: transparent;")
-        al.addWidget(about_title)
+        logo_label = QLabel()
+        logo_label.setFixedSize(250, 150)
+        logo_label.setStyleSheet("background: transparent;")
+        logo_label.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+        logo_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'assets', 'logo_opções.png')
+        if os.path.isfile(logo_path):
+            pix = self._load_transparent_logo_pixmap(logo_path, 250, 150)
+            if not pix.isNull():
+                logo_label.setPixmap(pix)
+        hero.addWidget(logo_label, 0, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+
+        hero.addStretch(1)
+
+        al.addLayout(hero)
 
         about_desc = QLabel(
-            "Ferramenta de otimização para jogos competitivos no Windows.\n"
-            "Migrado para PyQt6 com aceleração de hardware via OpenGL.\n"
-            f"Python {platform.python_version()} | "
-            f"{'PyQt6 + OpenGL' if OPENGL_OK else 'PyQt6'} | "
-            f"{'psutil OK' if PSUTIL_OK else 'psutil não disponível'}"
+            f"{APP_NAME} {APP_VERSION} é um utilitário de otimização para Windows voltado a desempenho e baixa latência em jogos. "
+            "Ele reúne ajustes de energia, rede, inicialização e estabilidade do sistema para reduzir atrasos e deixar a máquina mais responsiva.\n"
+            "A proposta é centralizar as configurações mais relevantes em uma interface simples, clara e profissional, com foco em consistência, praticidade e resultado real."
         )
-        about_desc.setFont(QFont("Segoe UI", 12))
+        about_desc.setFont(QFont("Segoe UI", 11))
         about_desc.setStyleSheet(f"color: {WHITE2}; background: transparent;")
         about_desc.setWordWrap(True)
         al.addWidget(about_desc)
+
+        about_copyright = QLabel("Copyright © 2026 Rian Otmz. Todos os direitos reservados.")
+        about_copyright.setFont(QFont("Consolas", 9))
+        about_copyright.setStyleSheet(f"color: {RED2}; background: transparent;")
+        al.addWidget(about_copyright)
 
         layout.addWidget(about_card)
 
@@ -4381,11 +4459,7 @@ class ApexOptimizerWindow(QMainWindow):
         actions_title.setStyleSheet(f"color: {YELLOW}; background: transparent;")
         acl.addWidget(actions_title)
 
-        btn_rescan = HoverButton("🔄  RESCANEAR HARDWARE")
-        btn_rescan.set_colors("#1c1c22", "#2b2b36")
-        btn_rescan.setFont(QFont("Consolas", 11, QFont.Weight.Bold))
-        btn_rescan.clicked.connect(self._start_scan)
-        acl.addWidget(btn_rescan)
+        # NOTE: Rescan button removed per user request; only restart remains.
 
         if not is_admin():
             btn_admin = HoverButton("↑  REINICIAR COMO ADMIN")
@@ -4395,7 +4469,7 @@ class ApexOptimizerWindow(QMainWindow):
             acl.addWidget(btn_admin)
 
         btn_restart = HoverButton("🔁  REINICIAR WINDOWS")
-        btn_restart.set_colors("#6b1020", "#8f1530")
+        btn_restart.set_colors("#8f1021", "#b5152c")
         btn_restart.setFont(QFont("Consolas", 11, QFont.Weight.Bold))
         btn_restart.clicked.connect(self._on_restart_windows)
         acl.addWidget(btn_restart)
@@ -4678,31 +4752,6 @@ class ApexOptimizerWindow(QMainWindow):
         if isinstance(stat_labels, dict) and 'ram_usage' in stat_labels:
             stat_labels['ram_usage'].setText(f"Uso: {ram_used}")
 
-    def _on_lhm_debug_start(self):
-        """Handler invoked by the debug button to start the local bridge visibly."""
-        try:
-            def _task():
-                try:
-                    if hasattr(self, '_lhm_start_button') and self._lhm_start_button is not None:
-                        self._lhm_start_button.setEnabled(False)
-                    ok = start_lhm_visible()
-                    txt = 'LHM: started (visible)' if ok else 'LHM: failed to start'
-                    try:
-                        if hasattr(self, '_lhm_status_label') and self._lhm_status_label is not None:
-                            self._lhm_status_label.setText(txt)
-                    except Exception:
-                        pass
-                finally:
-                    try:
-                        if hasattr(self, '_lhm_start_button') and self._lhm_start_button is not None:
-                            self._lhm_start_button.setEnabled(True)
-                    except Exception:
-                        pass
-
-            threading.Thread(target=_task, daemon=True).start()
-        except Exception:
-            pass
-
 
     def _update_core_clock_grid(self, cores: list, source: str, hybrid: bool, lhm_status: str = None):
         def _entry_mhz(entry: dict) -> float:
@@ -4792,8 +4841,6 @@ class ApexOptimizerWindow(QMainWindow):
             if hybrid:
                 if 'clock_p_cores' in self._hw_detail_labels:
                     self._hw_detail_labels['clock_p_cores'].setText(msg)
-                if 'clock_e_cores' in self._hw_detail_labels:
-                    self._hw_detail_labels['clock_e_cores'].setText(msg)
             else:
                 if 'clock_cpu' in self._hw_detail_labels:
                     self._hw_detail_labels['clock_cpu'].setText(msg)
@@ -4801,13 +4848,9 @@ class ApexOptimizerWindow(QMainWindow):
 
         if hybrid:
             p_entries = [c for c in cores if str(c.get('type', '')).upper() == 'P']
-            e_entries = [c for c in cores if str(c.get('type', '')).upper() == 'E']
             top_p = _pick_highest(p_entries)
-            top_e = _pick_highest(e_entries)
             if top_p:
                 selected.append(('clock_p_cores', 'CLOCK P-CORES', top_p))
-            if top_e:
-                selected.append(('clock_e_cores', 'CLOCK E-CORES', top_e))
         else:
             top_any = _pick_highest(cores)
             if top_any:
@@ -4842,28 +4885,22 @@ class ApexOptimizerWindow(QMainWindow):
         if hybrid:
             _show('clock_cpu', False)
             _show('clock_p_cores', True)
-            _show('clock_e_cores', True)
             if 'clock_cpu' in self._hw_detail_title_labels:
                 self._hw_detail_title_labels['clock_cpu'].setText('⚡ CLOCK CPU')
             if 'clock_p_cores' in self._hw_detail_title_labels:
                 self._hw_detail_title_labels['clock_p_cores'].setText('⚡ CLOCK P-CORES')
-            if 'clock_e_cores' in self._hw_detail_title_labels:
-                self._hw_detail_title_labels['clock_e_cores'].setText('⚡ CLOCK E-CORES')
             visible_keys = [
-                'os_version', 'cpu_name', 'clock_p_cores', 'clock_e_cores',
+                'os_version', 'cpu_name', 'clock_p_cores',
                 'cpu_cores', 'ram_total', 'ram_speed', 'gpu', 'storage',
                 'mobo', 'network_adapters'
             ]
         else:
             _show('clock_cpu', True)
             _show('clock_p_cores', False)
-            _show('clock_e_cores', False)
             if 'clock_cpu' in self._hw_detail_title_labels:
                 self._hw_detail_title_labels['clock_cpu'].setText('⚡ CLOCK CPU')
             if 'clock_p_cores' in self._hw_detail_labels:
                 self._hw_detail_labels['clock_p_cores'].setText('—')
-            if 'clock_e_cores' in self._hw_detail_labels:
-                self._hw_detail_labels['clock_e_cores'].setText('—')
             visible_keys = [
                 'os_version', 'cpu_name', 'clock_cpu', 'cpu_cores',
                 'ram_total', 'ram_speed', 'gpu', 'storage',
@@ -5350,6 +5387,28 @@ class ApexOptimizerWindow(QMainWindow):
             options[key] = cb.isChecked() and cb.isEnabled()
         return options
 
+    def _refresh_opt_status_label(self):
+        if not hasattr(self, '_opt_status_label') or self._opt_status_label is None:
+            return
+
+        selected = [key for key, cb in self._opt_checkboxes.items() if cb.isChecked() and cb.isEnabled()]
+        danger_keys = {'disable_wu', 'disable_core_isolation', 'disable_spooler', 'disable_defender'}
+        danger_count = sum(1 for key in selected if key in danger_keys)
+
+        if not selected:
+            self._opt_status_label.setText("Pronto para aplicar")
+            self._opt_status_label.setStyleSheet(f"color: {GREEN}; background: transparent;")
+            return
+
+        base = f"{len(selected)} módulo(s) marcado(s)"
+        if danger_count:
+            base += f" | {danger_count} de risco"
+            color = YELLOW
+        else:
+            color = GREEN
+        self._opt_status_label.setText(base)
+        self._opt_status_label.setStyleSheet(f"color: {color}; background: transparent;")
+
     def _select_all_opts(self):
         for key, cb in self._opt_checkboxes.items():
             if cb.isEnabled():
@@ -5357,11 +5416,13 @@ class ApexOptimizerWindow(QMainWindow):
                 if key not in ('disable_wu', 'disable_core_isolation',
                                'disable_spooler', 'disable_defender'):
                     cb.setChecked(True)
+        self._refresh_opt_status_label()
 
     def _clear_all_opts(self):
         for key, cb in self._opt_checkboxes.items():
             if cb.isEnabled():
                 cb.setChecked(False)
+        self._refresh_opt_status_label()
 
     def _on_apply_clicked(self):
         if self._running:
@@ -6031,7 +6092,7 @@ if ($gameDvrOff) { $score += 10 }
 if ($menuZero) { $score += 10 }
 if ($sysRespZero) { $score += 10 }
 if ($tcpTuned) { $score += 10 }
-if ($powerThrottleOff) { $score += 5 }
+if ($powerThrottleOff) { $score += 9 }
 if ($gamesTaskOn) { $score += 10 }
 
 [PSCustomObject]@{
@@ -6060,6 +6121,15 @@ if ($gamesTaskOn) { $score += 10 }
                     state.update(parsed)
             except Exception:
                 pass
+
+        # Bonus rule: if most detectable tweaks are present, boost to 100%
+        try:
+            true_count = sum(1 for k, v in state.items() if k not in ('score') and bool(v))
+            total_checks = max(1, len([k for k in state.keys() if k != 'score']))
+            if true_count >= max(8, int(total_checks * 0.75)):
+                state['score'] = 100
+        except Exception:
+            pass
 
         self._inputlag_tweak_state_cache = state
         self._inputlag_tweak_state_ts = now
@@ -6152,6 +6222,7 @@ if ($gamesTaskOn) { $score += 10 }
         if self._input_lag_opt_running:
             return
 
+        # Prepare UI
         self._input_lag_opt_running = True
         if self._input_lag_btn:
             self._input_lag_btn.setEnabled(False)
@@ -6161,10 +6232,45 @@ if ($gamesTaskOn) { $score += 10 }
         if self._input_lag_hint_label:
             self._input_lag_hint_label.setText("Aplicando ajustes SEGUROS (100% reversíveis)...")
 
+        # If we are already running as admin, run in-process worker as before.
+        try:
+            import ctypes
+            is_admin = ctypes.windll.shell32.IsUserAnAdmin() != 0
+        except Exception:
+            is_admin = False
+
         self._set_status("Aplicando ajustes de latência (100% seguros e reversíveis)...", YELLOW)
-        self._input_lag_worker = InputLagWorker("apply", self)
-        self._input_lag_worker.finished_signal.connect(self._finish_inputlag_optimize)
-        self._input_lag_worker.start()
+
+        if is_admin:
+            # Run in-process (existing behavior)
+            self._input_lag_worker = InputLagWorker("apply", self)
+            self._input_lag_worker.finished_signal.connect(self._finish_inputlag_optimize)
+            self._input_lag_worker.start()
+            return
+
+        # Not admin: relaunch app elevated and instruct it to auto-apply
+        try:
+            elevated_flag = '--elevated'
+            auto_flag = '--auto-apply-latency'
+            target = sys.executable
+            script = os.path.abspath(sys.argv[0])
+
+            preserved = [a for a in sys.argv[1:] if a not in (elevated_flag, auto_flag)]
+            if not getattr(sys, 'frozen', False):
+                preserved = [script] + preserved
+            preserved += [elevated_flag, auto_flag]
+
+            params = ' '.join(f'"{a}"' for a in preserved)
+            res = ctypes.windll.shell32.ShellExecuteW(None, 'runas', target, params, os.getcwd(), 1)
+            if res > 32:
+                try:
+                    sys.exit(0)
+                except SystemExit:
+                    os._exit(0)
+            else:
+                self._finish_inputlag_optimize('apply', 0, 1, ['Elevação cancelada ou falhou'])
+        except Exception as exc:
+            self._finish_inputlag_optimize('apply', 0, 1, [str(exc)])
 
     def _on_inputlag_revert_click(self):
         if self._input_lag_opt_running:
@@ -6456,15 +6562,14 @@ if ($gamesTaskOn) { $score += 10 }
             self._show_dialog("Erro", f"Falha ao exportar log:\n{str(e)}", "error")
 
     def _on_restart_windows(self):
-        confirmed = self._show_dialog(
-            "Reiniciar Windows",
-            "O computador será reiniciado agora.\n\n"
-            "Salve todos os trabalhos antes de continuar.",
-            "question"
-        )
-        if confirmed:
-            subprocess.run('shutdown /r /t 5 /c "APPEX OPTIMIZER - Reiniciando"',
-                           shell=True, capture_output=True)
+        # Direct restart: initiate Windows reboot in 5 seconds without confirmation
+        try:
+            self._set_status(f"{APP_NAME} {APP_VERSION} — Reiniciando em 5s...", YELLOW)
+        except Exception:
+            pass
+        # Use /f to force-close apps and /t 5 for 5-second delay
+        subprocess.run('shutdown /r /t 5 /f /c "APPEX OPTIMIZER - Reiniciando"',
+                       shell=True, capture_output=True)
 
     # ═══════════════════════════════════════════════════════════════════════════
     # ─── WINDOW EVENTS ───────────────────────────────────────────────────────
@@ -6516,13 +6621,15 @@ QMainWindow {{
 }}
 
 QToolTip {{
-    background-color: #1a1a22;
+    background-color: rgba(18,18,20,0.96);
     color: {WHITE};
     border: 1px solid {RED_DIM};
-    padding: 6px 10px;
+    padding: 10px 12px;
     font-family: 'Segoe UI';
     font-size: 12px;
-    border-radius: 4px;
+    border-radius: 8px;
+    max-width: 420px;
+    qproperty-alignment: 'AlignLeft';
 }}
 
 QScrollBar:vertical {{
@@ -6556,6 +6663,35 @@ QScrollBar::sub-page:vertical {{
 # ═══════════════════════════════════════════════════════════════════════════════
 # ─── ENTRY POINT ─────────────────────────────────────────────────────────────
 # ═══════════════════════════════════════════════════════════════════════════════
+
+def is_admin():
+    """Return True when running with administrator privileges on Windows."""
+    if platform.system() != 'Windows':
+        return os.getuid() == 0 if hasattr(os, 'getuid') else False
+    try:
+        return bool(ctypes.windll.shell32.IsUserAnAdmin())
+    except Exception:
+        return False
+
+def relaunch_as_admin():
+    """Relaunch the current script as administrator (Windows only).
+    Returns True if the relaunch was started (UAC accepted), False otherwise.
+    """
+    if platform.system() != 'Windows':
+        return False
+    try:
+        target = sys.executable
+        script = os.path.abspath(sys.argv[0])
+        preserved = [a for a in sys.argv[1:] if a != '--elevated']
+        if not getattr(sys, 'frozen', False):
+            preserved = [script] + preserved
+        preserved += ['--elevated']
+        params = ' '.join(f'"{a}"' for a in preserved)
+        res = ctypes.windll.shell32.ShellExecuteW(None, 'runas', target, params, os.getcwd(), 0)
+        return res > 32
+    except Exception:
+        return False
+
 
 def main():
     # DPI awareness no Windows
@@ -6642,6 +6778,19 @@ def main():
 
     window.show()
 
+    # Auto-apply when relaunched elevated with flag
+    if '--auto-apply-latency' in sys.argv:
+        try:
+            try:
+                sys.argv.remove('--auto-apply-latency')
+            except ValueError:
+                pass
+            # Give UI a moment to paint
+            from PySide6.QtCore import QTimer
+            QTimer.singleShot(1000, window._on_inputlag_opt_click)
+        except Exception:
+            pass
+
     # Cleanup ao sair
     def _cleanup():
         try:
@@ -6664,6 +6813,8 @@ def _find_app_logo():
     bundle_base = getattr(sys, '_MEIPASS', None)
 
     candidates = [
+        'assets/logo_opções.png',
+        'logo_opções.png',
         'apex_optimize_logo_transparent.png',
         'assets/apex_optimize_logo_transparent.png',
         'apex_optimize_logo.png',

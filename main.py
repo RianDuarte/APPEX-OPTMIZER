@@ -30,12 +30,10 @@ from typing import Optional, Dict, List, Any, Callable
 
 # ─── Local Imports ────────────────────────────────────────────────────────────
 try:
-    from drivers import find_best_perf_driver, DriverInstallWorker
+    from drivers import find_best_perf_driver
 except ImportError:
-    # Fallback import path
     import drivers
     find_best_perf_driver = drivers.find_best_perf_driver
-    DriverInstallWorker = drivers.DriverInstallWorker
 
 # ─── PySide6 Imports ────────────────────────────────────────────────────────────
 from PySide6.QtWidgets import (
@@ -120,6 +118,19 @@ def _hidden_subprocess_kwargs(kwargs=None):
         if 'creationflags' not in kwargs:
             kwargs['creationflags'] = subprocess.CREATE_NO_WINDOW
     return kwargs
+
+
+def _hidden_subprocess_run(*args, **kwargs):
+    return _subprocess_run(*args, **_hidden_subprocess_kwargs(kwargs))
+
+
+def _hidden_subprocess_popen(*args, **kwargs):
+    return _subprocess_popen(*args, **_hidden_subprocess_kwargs(kwargs))
+
+
+# Force hidden subprocess windows across the whole app on Windows.
+subprocess.run = _hidden_subprocess_run
+subprocess.Popen = _hidden_subprocess_popen
 
 
 def _is_debug_session():
@@ -728,8 +739,8 @@ class AIAnalyzer:
                     'priority': 'CRÍTICO', 'category': cat,
                     'status': 'Categoria não detectada.',
                     'current_version': '-',
-                    'best_version': 'Instalar driver oficial',
-                    'action': f'Instalar/atualizar {cat} pelo fabricante.',
+                    'best_version': 'Versão oficial recomendada',
+                    'action': f'Recomendar atualização de {cat} pelo fabricante.',
                     'detail': 'Sem driver adequado, pode perder FPS.'
                 })
                 continue
@@ -887,6 +898,7 @@ class Optimizer:
             'perf_visuals': False, 'disable_wu': False,
             'disable_core_isolation': False, 'disable_spooler': False,
             'disable_defender': False,
+            'clone_power_plan': False, 'apply_power_plan': False,
         }
         return defaults
 
@@ -948,6 +960,136 @@ Set-ItemProperty -Path $gmpath -Name "AllowAutoGameMode" -Value 1 -Force
 ''', "Tweaks visuais")
         self.log("[✓] Mouse raw, Game Mode, GameDVR off", "ok")
         self.progress(52)
+
+    def apply_appex_power_plan(self):
+        self.log("[⚡] Aplicando APPEX Power Plan...", "head")
+        guid = "12971ba6-1018-43e5-be77-685585bca3dc"
+        result = self.run_cmd(f'powercfg /setactive {guid}', "APPEX Power Plan")
+        if result:
+            self.log(f"[✓] Plano de energia APPEX ativado ({guid})", "ok")
+            self.progress(100)
+            return True
+        self.log("[⚠] Não foi possível ativar o APPEX Power Plan", "warn")
+        return False
+
+    def list_power_plans(self):
+        plans = {}
+        try:
+            result = subprocess.run(
+                ['powercfg', '/list'],
+                capture_output=True,
+                text=True,
+                timeout=15
+            )
+            output = (result.stdout or '')
+            for line in output.splitlines():
+                text = (line or '').strip()
+                if 'GUID' not in text.upper():
+                    continue
+                match = re.search(r'([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})', text)
+                if not match:
+                    continue
+                guid = match.group(1)
+                name_match = re.search(r'\((.*?)\)', text)
+                name = name_match.group(1).strip() if name_match else guid
+                plans[guid] = {
+                    'name': name,
+                    'active': '*' in text,
+                }
+        except Exception:
+            return {}
+        return plans
+
+    def _energy_plan_paths(self):
+        assets_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'assets')
+        os.makedirs(assets_dir, exist_ok=True)
+        return (
+            assets_dir,
+            os.path.join(assets_dir, 'power_plan_global.pow'),
+            os.path.join(assets_dir, 'power_plan_global.guid'),
+        )
+
+    def capture_power_plan(self):
+        self.log("[⚡] Clonando plano de energia ativo...", "head")
+        assets_dir, plan_file, guid_file = self._energy_plan_paths()
+        plans = self.list_power_plans()
+        active_guid = None
+        active_name = None
+        for guid, info in plans.items():
+            if info.get('active'):
+                active_guid = guid
+                active_name = info.get('name', guid)
+                break
+
+        if not active_guid:
+            stdout, stderr, rc = self._run_ps_query('powercfg /getactivescheme', timeout=10)
+            if rc == 0 and stdout:
+                match = re.search(r'GUID:\s*([0-9a-fA-F-]{36})', stdout)
+                if match:
+                    active_guid = match.group(1)
+                    active_name = active_guid
+
+        if not active_guid:
+            self.log("[⚠] Não foi possível identificar o plano ativo", "warn")
+            return False
+
+        export_result = subprocess.run(
+            ['powercfg', '/export', plan_file, active_guid],
+            capture_output=True, text=True, timeout=20
+        )
+        if export_result.returncode != 0 or not os.path.exists(plan_file):
+            error_text = (export_result.stderr or export_result.stdout or '').strip()
+            self.log(f"[⚠] Falha ao exportar plano: {error_text[:120]}", "warn")
+            return False
+
+        try:
+            with open(guid_file, 'w', encoding='utf-8') as handle:
+                handle.write(active_guid)
+        except Exception:
+            pass
+
+        if active_name:
+            self.log(f"[✓] Plano ativo detectado: {active_name}", "ok")
+        self.log(f"[✓] Plano exportado para {plan_file}", "ok")
+        self.log(f"[✓] GUID salvo em {guid_file}", "ok")
+        self.progress(66)
+        return True
+
+    def apply_power_plan(self):
+        self.log("[⚡] Aplicando plano de energia clonado...", "head")
+        _, plan_file, guid_file = self._energy_plan_paths()
+        if not os.path.exists(plan_file):
+            self.log("[⚠] Arquivo de plano não encontrado", "warn")
+            return False
+
+        target_guid = None
+        try:
+            if os.path.exists(guid_file):
+                with open(guid_file, 'r', encoding='utf-8') as handle:
+                    target_guid = handle.read().strip()
+        except Exception:
+            target_guid = None
+
+        if target_guid:
+            imported = subprocess.run(
+                ['powercfg', '/import', plan_file, target_guid],
+                capture_output=True, text=True, timeout=30
+            )
+            if imported.returncode != 0:
+                error_text = (imported.stderr or imported.stdout or '').strip()
+                self.log(f"[⚠] Falha ao importar plano: {error_text[:120]}", "warn")
+                return False
+
+            if self.run_cmd(f'powercfg /setactive {target_guid}', 'Ativar plano clonado'):
+                self.log(f"[✓] Plano clonado ativado ({target_guid})", "ok")
+                self.progress(100)
+                return True
+
+            self.log("[⚠] O plano foi importado, mas não foi possível ativá-lo", "warn")
+            return False
+
+        self.log("[⚠] GUID salvo não encontrado para ativação", "warn")
+        return False
 
     def apply_disk_tweaks(self):
         self.log("[💾] Ajustes disco/memória...", "head")
@@ -1119,6 +1261,10 @@ Set-ItemProperty -Path $gmpath -Name "AllowAutoGameMode" -Value 1 -Force
             self.apply_network_tweaks(options.get('disable_wu', False))
         if options.get('perf_storage'):
             self.apply_disk_tweaks()
+        if options.get('clone_power_plan'):
+            self.capture_power_plan()
+        if options.get('apply_power_plan'):
+            self.apply_power_plan()
         if options.get('perf_tcp_latency'):
             self.apply_tcp_low_latency_profile()
         if options.get('perf_kernel_sched'):
@@ -1774,6 +1920,24 @@ class RevertWorker(QThread):
         self.finished_signal.emit()
 
 
+class PowerPlanWorker(QThread):
+    """Thread para aplicar o plano de energia APPEX."""
+    progress = Signal(int)
+    log_signal = Signal(str, str)
+    finished_signal = Signal(bool)
+
+    def run(self):
+        def log_cb(msg, level="info"):
+            self.log_signal.emit(msg, level)
+
+        def progress_cb(val):
+            self.progress.emit(val)
+
+        optimizer = Optimizer(log_cb, progress_cb, lambda t, q: False)
+        success = optimizer.apply_appex_power_plan()
+        self.finished_signal.emit(bool(success))
+
+
 class InputLagWorker(QThread):
     """Thread para aplicar/reverter o perfil de input."""
     finished_signal = Signal(str, int, int, list)
@@ -1973,9 +2137,11 @@ class InputLagMetricsWorker(QThread):
             if isinstance(metrics, dict):
                 payload.update(metrics)
 
+            per_core = payload.get('PerCore') if isinstance(payload.get('PerCore'), list) else None
+
             # Métricas estáticas vão para o worker para não bloquear a UI.
             payload['TimerMs'] = float(self._owner._get_current_timer_resolution_ms())
-            payload['CpuPark'] = float(self._owner._get_cpu_core_parking_status())
+            payload['CpuPark'] = float(self._owner._get_cpu_core_parking_status(per_core))
             payload['UsbHz'] = float(self._owner._get_usb_polling_rate())
 
             # Atualiza cache de CFG fora da thread da interface.
@@ -3045,8 +3211,12 @@ class LiveHardwareWorker(QThread):
                 if PSUTIL_OK:
                     payload['cpu_usage'] = f"{psutil.cpu_percent(interval=None):.0f}%"
                     ram = psutil.virtual_memory()
-                    payload['ram_used'] = f"{ram.used / (1024 ** 3):.1f} GB ({ram.percent:.0f}%)"
-                    payload['ram_free'] = f"{ram.available / (1024 ** 3):.1f} GB livre"
+                    total_b = int(ram.total or 0)
+                    avail_b = int(ram.available or 0)
+                    used_b = max(0, total_b - avail_b)
+                    used_pct = ((used_b / total_b) * 100.0) if total_b > 0 else 0.0
+                    payload['ram_used'] = f"{used_b / (1024 ** 3):.1f} GB ({used_pct:.0f}%)"
+                    payload['ram_free'] = f"{avail_b / (1024 ** 3):.1f} GB livre"
             except Exception:
                 pass
 
@@ -3073,8 +3243,6 @@ class ApexOptimizerWindow(QMainWindow):
         self._scan_worker = None
         self._optimize_worker = None
         self._driver_worker = None
-        self._driver_install_worker = None
-        self._install_worker_lock = QMutex()  # Mutex for thread safety
         self._cpu_topology = CpuTopology()
         self._cpu_has_pe = bool(
             getattr(self._cpu_topology, 'hybrid', False)
@@ -3115,6 +3283,16 @@ class ApexOptimizerWindow(QMainWindow):
         logo_path = self._find_logo_path()
         if logo_path and os.path.isfile(logo_path):
             self.setWindowIcon(QIcon(logo_path))
+
+    def _bring_to_front(self):
+        try:
+            if self.isMinimized():
+                self.showNormal()
+            self.show()
+            self.raise_()
+            self.activateWindow()
+        except Exception:
+            pass
 
     def _find_logo_path(self):
         app_base = os.path.dirname(os.path.abspath(sys.argv[0]))
@@ -3862,7 +4040,7 @@ class ApexOptimizerWindow(QMainWindow):
         self._input_lag_refresh_timer.start(500)
         self._input_lag_metrics_timer = QTimer(self)
         self._input_lag_metrics_timer.timeout.connect(self._refresh_input_lag_metrics)
-        self._input_lag_metrics_timer.start(900)
+        self._input_lag_metrics_timer.start(600)
         self._input_lag_static_telemetry_cache = {'timer_ms': 1.0, 'cpu_park': 0.0, 'usb_hz': 1000.0}
         self._input_lag_static_telemetry_ts = 0.0
         self._update_input_lag_card()
@@ -4146,6 +4324,10 @@ class ApexOptimizerWindow(QMainWindow):
                 [
                     ('remove_bloatware', '🗑 Remover apps padrão seguros',
                      'Remove apps opcionais sem tocar na Store, Widgets ou componentes do shell'),
+                    ('clone_power_plan', '⚡ Clonar plano de energia ativo',
+                     'Exporta o plano ativo atual para assets/power_plan_global.pow'),
+                    ('apply_power_plan', '🔁 Aplicar plano de energia clonado',
+                     'Importa o .pow salvo e ativa o plano exportado'),
                     ('perf_storage', '💾 Limpeza de temporários e memória',
                      'Temp clean, last access off, compact OS off'),
                     ('perf_legacy_components', '📦 Componentes legados',
@@ -4281,6 +4463,13 @@ class ApexOptimizerWindow(QMainWindow):
         self._btn_apply.set_colors("#8f1021", "#b5152c")
         self._btn_apply.clicked.connect(self._on_apply_clicked)
         action_layout.addWidget(self._btn_apply, 2)
+
+        self._btn_power_plan = HoverButton("⚡  APPEX POWER PLAN")
+        self._btn_power_plan.setFont(QFont("Consolas", 13, QFont.Weight.Bold))
+        self._btn_power_plan.setMinimumHeight(56)
+        self._btn_power_plan.set_colors("#214066", "#2b5f94")
+        self._btn_power_plan.clicked.connect(self._on_power_plan_clicked)
+        action_layout.addWidget(self._btn_power_plan, 1)
 
         self._btn_revert = HoverButton("↩  REVERTER TUDO")
         self._btn_revert.setFont(QFont("Consolas", 13, QFont.Weight.Bold))
@@ -4993,179 +5182,21 @@ class ApexOptimizerWindow(QMainWindow):
         self._driver_status_label.setStyleSheet(f"color: {RED}; background: transparent;")
         self._log_widget.append_log(f"[ERRO] Driver scan: {error}", "error")
 
-    def _debug_install_driver(self, driver_rec: dict, progress_bar: QProgressBar):
-        """Debug method to verify button click."""
-        try:
-            print("DEBUG: Botão clicado!")  # Debug print
-            self._log_widget.append_log(f"[🔧] Botão clicado - Iniciando instalação", "info")
-            self._install_driver(driver_rec, progress_bar)
-        except Exception as e:
-            import traceback
-            print(f"ERROR in _debug_install_driver: {e}")
-            traceback.print_exc()
-            self._log_widget.append_log(f"[❌] Erro ao iniciar instalação: {e}", "error")
-            progress_bar.setFormat("✗ Erro")
-            progress_bar.setVisible(True)
-
     def _install_driver(self, driver_rec: dict, progress_bar: QProgressBar):
-        """Install driver automatically."""
-        try:
-            from drivers import DriverInstallWorker, find_best_perf_driver
-
-            category = driver_rec.get('category', '')
-            device_name = driver_rec.get('device_name', '')
-            manufacturer = driver_rec.get('manufacturer', '')
-            best_driver_info = driver_rec.get('best_driver_info', {})
-
-            # If no best_driver_info, try to find it
-            if not best_driver_info:
-                best_driver_info = find_best_perf_driver(category, device_name, manufacturer)
-                if not best_driver_info:
-                    self._log_widget.append_log(f"[⚠] Driver ideal não encontrado para {device_name}", "warn")
-                    return
-
-            # Show progress bar
-            progress_bar.setVisible(True)
-            progress_bar.setValue(0)
-            progress_bar.setFormat("Preparando...")
-
-            self._log_widget.append_log(f"[🚀] Iniciando instalação para {device_name}", "info")
-
-            # Clean up any previous worker (with mutex protection)
-            self._install_worker_lock.lock()
-            try:
-                if hasattr(self, '_driver_install_worker') and self._driver_install_worker:
-                    try:
-                        if self._driver_install_worker.isRunning():
-                            self._driver_install_worker.stop()  # Use the stop method
-                        else:
-                            self._driver_install_worker.quit()
-                    except Exception as e:
-                        print(f"WARNING: Error cleaning up worker: {e}")
-                    finally:
-                        self._driver_install_worker = None
-            finally:
-                self._install_worker_lock.unlock()
-
-            # Prepare driver info for installer
-            driver_info = best_driver_info.copy()
-            driver_info.update({
-                'device_name': device_name,
-                'category': category,
-                'manufacturer': manufacturer,
-                'download_url': driver_info.get('url', '')
-            })
-
-            # Create and start installer worker
-            self._driver_install_worker = DriverInstallWorker(driver_info)
-            self._driver_install_worker.progress.connect(lambda p: self._update_driver_progress(p, progress_bar, device_name))
-            self._driver_install_worker.status.connect(lambda s: self._update_driver_status(s, progress_bar))
-            self._driver_install_worker.finished.connect(lambda success, msg: self._on_driver_install_finished(success, msg, device_name, progress_bar))
-            self._driver_install_worker.start()
-
-            progress_bar.setFormat("Baixando...")
-            print("DEBUG: Worker started successfully!")
-
-        except Exception as e:
-            import traceback
-            print(f"ERROR in _install_driver: {e}")
-            traceback.print_exc()
-            self._log_widget.append_log(f"[❌] Erro ao iniciar instalação: {e}", "error")
-            progress_bar.setFormat("✗ Erro")
-            progress_bar.setVisible(True)
-        driver_info = best_driver_info.copy()
-        driver_info.update({
-            'device_name': device_name,
-            'category': category,
-            'manufacturer': manufacturer,
-            'download_url': driver_info.get('url', '')
-        })
-
-        # Show progress bar
-        progress_bar.setVisible(True)
-        progress_bar.setValue(0)
-        progress_bar.setFormat("Baixando...")
-
-        # Create and start installer worker
-        self._driver_install_worker = DriverInstallWorker(driver_info)
-        self._driver_install_worker.progress.connect(lambda p: self._update_driver_progress(p, progress_bar, device_name))
-        self._driver_install_worker.status.connect(lambda s: self._update_driver_status(s, progress_bar))
-        self._driver_install_worker.finished.connect(lambda success, msg: self._on_driver_install_finished(success, msg, device_name, progress_bar))
-        self._driver_install_worker.start()
-
-        current_version = driver_rec.get('current_version', 'desconhecida')
-        target_version = best_driver_info.get('version', 'desconhecida')
-        self._log_widget.append_log(f"[🚀] Atualizando {device_name} de {current_version} para {target_version}", "ok")
+        # Driver installation removed by user request — function disabled.
+        self._log_widget.append_log("[i] Instalação automática de drivers removida na configuração.", "info")
 
     def _update_driver_progress(self, percent: int, progress_bar: QProgressBar, device_name: str):
-        """Update progress bar and status."""
-        progress_bar.setValue(percent)
-        if percent < 100:
-            progress_bar.setFormat(f"Baixando... {percent}%")
-        else:
-            progress_bar.setFormat("Instalando...")
+        # Installation feature removed; progress updates disabled.
+        pass
 
     def _update_driver_status(self, status: str, progress_bar: QProgressBar):
-        """Update status text."""
-        if "Instalando" in status:
-            progress_bar.setFormat("Instalando...")
-            progress_bar.setValue(100)
+        # Installation feature removed; status updates disabled.
+        pass
 
     def _on_driver_install_finished(self, success: bool, message: str, device_name: str, progress_bar: QProgressBar):
-        """Handle driver installation completion."""
-        try:
-            # Clean up worker (with mutex protection)
-            self._install_worker_lock.lock()
-            try:
-                if hasattr(self, '_driver_install_worker') and self._driver_install_worker:
-                    try:
-                        self._driver_install_worker.stop()  # Use the stop method
-                    except Exception as e:
-                        print(f"WARNING: Error cleaning up worker in finished: {e}")
-                    finally:
-                        self._driver_install_worker = None
-            finally:
-                self._install_worker_lock.unlock()
-
-            if success:
-                progress_bar.setFormat("✓ Concluído!")
-                progress_bar.setStyleSheet("""
-                    QProgressBar {
-                        border: 1px solid #3a3a4a;
-                        border-radius: 3px;
-                        background: #2a2a3a;
-                        text-align: center;
-                        color: white;
-                    }
-                    QProgressBar::chunk {
-                        background: #27ae60;
-                        border-radius: 2px;
-                    }
-                """)
-                self._log_widget.append_log(f"[✓] Driver instalado com sucesso: {device_name}", "ok")
-                # Refresh driver scan after installation
-                QTimer.singleShot(2000, self._start_driver_scan)
-            else:
-                progress_bar.setFormat("✗ Falha")
-                progress_bar.setStyleSheet("""
-                    QProgressBar {
-                        border: 1px solid #3a3a4a;
-                        border-radius: 3px;
-                        background: #2a2a3a;
-                        text-align: center;
-                        color: white;
-                    }
-                    QProgressBar::chunk {
-                        background: #c1272d;
-                        border-radius: 2px;
-                    }
-                """)
-                self._log_widget.append_log(f"[❌] Falha na instalação: {device_name} - {message}", "error")
-        except Exception as e:
-            import traceback
-            print(f"ERROR in _on_driver_install_finished: {e}")
-            traceback.print_exc()
-            self._log_widget.append_log(f"[❌] Erro crítico no final da instalação: {e}", "error")
+        # Installation feature removed; no-op.
+        pass
 
     def _render_driver_results(self):
         # Clear old results
@@ -5296,82 +5327,46 @@ class ApexOptimizerWindow(QMainWindow):
                 detail_label.setWordWrap(True)
                 cl.addWidget(detail_label)
 
-            # Install button for drivers that need update
-            if rec.get('needs_update', False):
-                # Create horizontal layout for button and progress
-                install_layout = QHBoxLayout()
-                install_layout.setContentsMargins(0, 0, 0, 0)
-                install_layout.setSpacing(8)
+            # Action button: abrir página do fabricante ou pesquisar o driver
+            best_info = rec.get('best_driver_info') or {}
+            url = best_info.get('url') if isinstance(best_info, dict) else None
+            if not url:
+                try:
+                    # fallback: try to resolve via helper
+                    found = find_best_perf_driver(category, device, mfg)
+                    if isinstance(found, dict):
+                        url = found.get('url')
+                except Exception:
+                    url = None
 
-                # Install button (red color)
-                install_btn = HoverButton("Instalar")
-                install_btn.setFont(QFont("Segoe UI", 10, QFont.Weight.Bold))
-                install_btn.set_colors("#c1272d", "#e1373d")  # Red color
-                install_btn.setFixedHeight(26)
-                install_btn.setFixedWidth(85)
-                install_btn.setStyleSheet("""
-                    QPushButton {
-                        background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
-                                                   stop:0 #c1272d, stop:1 #a1171d);
-                        border-radius: 4px;
-                        padding: 0 6px;
-                        color: white;
-                        border: 1px solid #d1373d;
-                        font-weight: bold;
-                        min-width: 75px;
-                        font-size: 9pt;
-                        font-family: 'Segoe UI', Arial, sans-serif;
-                        height: 24px;
-                        padding: 0 6px;
-                    }
-                    QPushButton:hover {
-                        background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
-                                                   stop:0 #e1373d, stop:1 #c1272d);
-                        border: 1px solid #f1474d;
-                    }
-                    QPushButton:pressed {
-                        background: #a1171d;
-                        border: 1px solid #b1272d;
-                    }
-                    QPushButton:disabled {
-                        background: #5a5a6a;
-                        border: 1px solid #7a7a8a;
-                        color: #aaa;
-                    }
-                """)
-                # Progress bar
-                progress_bar = QProgressBar()
-                progress_bar.setFixedHeight(18)
-                progress_bar.setFixedWidth(140)
-                progress_bar.setVisible(False)
-                progress_bar.setTextVisible(True)
-                progress_bar.setAlignment(Qt.AlignmentFlag.AlignCenter)
-                progress_bar.setStyleSheet("""
-                    QProgressBar {
-                        border: 1px solid #3a3a4a;
-                        border-radius: 3px;
-                        background: #2a2a3a;
-                        text-align: center;
-                        color: white;
-                        min-height: 18px;
-                    }
-                    QProgressBar::chunk {
-                        background: qlineargradient(x1:0, y1:0, x2:1, y2:0,
-                                                   stop:0 #c1272d, stop:1 #a1171d);
-                        border-radius: 2px;
-                    }
-                """)
+            if url or device or mfg:
+                btn_layout = QHBoxLayout()
+                btn_layout.setContentsMargins(0, 0, 0, 0)
+                btn_layout.setSpacing(8)
 
-                # Connect button with debug
-                install_btn.clicked.connect(lambda: self._debug_install_driver(rec, progress_bar))
-                install_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-                install_btn.setToolTip("Clique para instalar a versão ideal de performance")
-                install_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+                open_btn = HoverButton("Abrir fabricante")
+                open_btn.setFont(QFont("Segoe UI", 10, QFont.Weight.Bold))
+                open_btn.set_colors(GREEN, "#39d353")
+                open_btn.setFixedHeight(26)
+                open_btn.setFixedWidth(140)
+                open_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
 
-                install_layout.addWidget(install_btn)
-                install_layout.addWidget(progress_bar)
-                install_layout.addStretch()
-                cl.addLayout(install_layout)
+                def _open_link(u=url, dev=device, mf=mfg):
+                    try:
+                        if u:
+                            webbrowser.open(u)
+                        else:
+                            query = urllib.parse.quote_plus(f"{mf} {dev} driver")
+                            webbrowser.open(f"https://www.google.com/search?q={query}")
+                    except Exception:
+                        pass
+
+                open_btn.clicked.connect(lambda _checked=False, fn=_open_link: fn())
+                open_btn.setToolTip("Abrir página do fabricante / pesquisar versão de driver")
+
+                btn_layout.addWidget(open_btn)
+                btn_layout.addStretch()
+                cl.addLayout(btn_layout)
 
             self._driver_results_layout.addWidget(card)
 
@@ -5486,7 +5481,10 @@ class ApexOptimizerWindow(QMainWindow):
         self._running = False
         self._btn_apply.setEnabled(True)
         self._btn_apply.setText("⚡  APLICAR MARCADOS")
+        self._btn_power_plan.setEnabled(True)
+        self._btn_power_plan.setText("⚡  APPEX POWER PLAN")
         self._btn_revert.setEnabled(True)
+        self._opt_progress.hide()
         self._set_status(f"{APP_NAME} — Otimização concluída! Reinicie o PC.", GREEN)
 
         self._show_dialog(
@@ -5522,11 +5520,54 @@ class ApexOptimizerWindow(QMainWindow):
         self._revert_worker.finished_signal.connect(self._on_revert_finished)
         self._revert_worker.start()
 
+    def _on_power_plan_clicked(self):
+        if self._running:
+            return
+
+        self._running = True
+        self._btn_apply.setEnabled(False)
+        self._btn_power_plan.setEnabled(False)
+        self._btn_power_plan.setText("⏳ APLICANDO...")
+        self._btn_revert.setEnabled(False)
+        self._opt_progress.show()
+        self._opt_progress.setValue(0)
+        self._set_status(f"{APP_NAME} — Aplicando APPEX Power Plan...", YELLOW)
+
+        self._power_plan_worker = PowerPlanWorker()
+        self._power_plan_worker.progress.connect(self._on_optimize_progress)
+        self._power_plan_worker.log_signal.connect(self._on_optimize_log)
+        self._power_plan_worker.finished_signal.connect(self._on_power_plan_finished)
+        self._power_plan_worker.start()
+
+    def _on_power_plan_finished(self, success):
+        self._running = False
+        self._btn_apply.setEnabled(True)
+        self._btn_power_plan.setEnabled(True)
+        self._btn_power_plan.setText("⚡  APPEX POWER PLAN")
+        self._btn_revert.setEnabled(True)
+        self._opt_progress.hide()
+
+        if success:
+            self._set_status(f"{APP_NAME} — APPEX Power Plan aplicado.", GREEN)
+            self._show_dialog(
+                "APPEX Power Plan",
+                "O plano de energia APPEX foi ativado com sucesso.",
+                "info"
+            )
+        else:
+            self._set_status(f"{APP_NAME} — Falha ao aplicar APPEX Power Plan.", RED2)
+            self._show_dialog(
+                "APPEX Power Plan",
+                "Não foi possível ativar o plano APPEX. Verifique se o GUID existe no sistema.",
+                "warning"
+            )
+
     def _on_revert_finished(self):
         self._running = False
         self._btn_apply.setEnabled(True)
         self._btn_revert.setEnabled(True)
         self._btn_revert.setText("↩  REVERTER TUDO")
+        self._opt_progress.hide()
         self._set_status(f"{APP_NAME} — Reversão concluída! Reinicie o PC.", GREEN)
 
         # Reset checkboxes
@@ -5570,12 +5611,15 @@ class ApexOptimizerWindow(QMainWindow):
 
         def _get_ram_snapshot():
             vm = psutil.virtual_memory()
-            used_b = int(vm.total - vm.available)
+            total_b = int(vm.total)
+            avail_b = int(vm.available)
+            used_b = max(0, total_b - avail_b)
+            pct = (used_b / total_b * 100.0) if total_b > 0 else 0.0
             return {
-                'total': int(vm.total),
-                'available': int(vm.available),
+                'total': total_b,
+                'available': avail_b,
                 'used': used_b,
-                'percent': float(vm.percent),
+                'percent': float(pct),
             }
 
         def _trim_process_working_set(pid):
@@ -5682,9 +5726,8 @@ class ApexOptimizerWindow(QMainWindow):
                     pass
 
                 # Re-sample a few times because Windows can apply memory trimming asynchronously.
-                best_available = int(before.get('available', 0) or 0)
-                best_used = int(before.get('used', 0) or 0)
-                best_pct = float(before.get('percent', 0.0) or 0.0)
+                # Mantém um snapshot "melhor" único para evitar misturar momentos diferentes.
+                best_snapshot = dict(before)
                 final_snapshot = dict(before)
 
                 for _ in range(8):
@@ -5693,27 +5736,39 @@ class ApexOptimizerWindow(QMainWindow):
                     if not isinstance(snap, dict):
                         continue
                     final_snapshot = snap
-                    avail = int(snap.get('available', 0) or 0)
-                    used = int(snap.get('used', 0) or 0)
-                    pct = float(snap.get('percent', 0.0) or 0.0)
+                    best_avail = int(best_snapshot.get('available', 0) or 0)
+                    snap_avail = int(snap.get('available', 0) or 0)
+                    best_used = int(best_snapshot.get('used', 0) or 0)
+                    snap_used = int(snap.get('used', 0) or 0)
 
-                    if avail > best_available:
-                        best_available = avail
-                    if best_used == 0 or (used > 0 and used < best_used):
-                        best_used = used
-                    if pct < best_pct:
-                        best_pct = pct
+                    better = False
+                    if snap_avail > best_avail:
+                        better = True
+                    elif snap_avail == best_avail and (best_used <= 0 or (snap_used > 0 and snap_used < best_used)):
+                        better = True
 
-                before_avail = int(before.get('available', 0) or 0)
+                    if better:
+                        best_snapshot = snap
+
+                before_total = int(before.get('total', 0) or 0)
                 before_used = int(before.get('used', 0) or 0)
+                before_avail = int(before.get('available', 0) or 0)
                 before_pct = float(before.get('percent', 0.0) or 0.0)
 
-                freed_by_avail = max(0, best_available - before_avail)
-                freed_by_used = max(0, before_used - best_used) if before_used > 0 and best_used > 0 else 0
-                freed = max(freed_by_avail, freed_by_used)
-                drop_pct = max(0.0, before_pct - best_pct)
+                after_total = int(best_snapshot.get('total', 0) or before_total)
+                after_used = int(best_snapshot.get('used', 0) or 0)
+                after_avail = int(best_snapshot.get('available', 0) or 0)
+                after_pct = float(best_snapshot.get('percent', 0.0) or 0.0)
+                if after_total > 0:
+                    after_pct = (after_used / after_total) * 100.0
 
-                return freed, before_pct, best_pct, drop_pct, trimmed, checked, final_snapshot
+                freed = max(0, after_avail - before_avail)
+                if freed == 0 and before_used > 0 and after_used > 0:
+                    freed = max(0, before_used - after_used)
+
+                drop_pct = max(0.0, before_pct - after_pct)
+
+                return freed, before_pct, after_pct, drop_pct, trimmed, checked, final_snapshot
             except Exception as e:
                 return -1, str(e), 0, 0, 0, 0, None
 
@@ -5880,35 +5935,72 @@ class ApexOptimizerWindow(QMainWindow):
             pass
         return 1.0
 
-    def _get_cpu_core_parking_status(self):
+    def _get_cpu_core_parking_status(self, per_core=None):
         if platform.system() != 'Windows':
             return 0.0
         try:
-            script = r'''
-$p1 = (powercfg /getactivescheme) -join " "
-if ($p1 -match "SCHEME_MIN") { 0 } else { 35 }
-'''
-            stdout, _, rc = self._run_ps_query(script, timeout=8)
-            if rc == 0:
-                return float(stdout or 0)
+            core_values = []
+            if isinstance(per_core, list):
+                for item in per_core:
+                    if not isinstance(item, dict):
+                        continue
+                    val = item.get('PercentProcessorPerformance')
+                    if val is None:
+                        continue
+                    try:
+                        core_values.append(float(val))
+                    except Exception:
+                        pass
+
+            if core_values:
+                parked = sum(1 for v in core_values if v <= 1.0)
+                return (parked / float(len(core_values))) * 100.0
+
+            if PSUTIL_OK:
+                samples = psutil.cpu_percent(interval=0.15, percpu=True)
+                vals = [float(v) for v in samples if isinstance(v, (int, float))]
+                if vals:
+                    parked = sum(1 for v in vals if v <= 1.0)
+                    return (parked / float(len(vals))) * 100.0
         except Exception:
             pass
         return 0.0
 
     def _get_usb_polling_rate(self):
         if platform.system() != 'Windows':
-            return 1000.0
+            return 0.0
         try:
             script = r'''
 $usb = Get-ItemProperty -Path "HKLM:\SYSTEM\CurrentControlSet\Services\usbhid\Parameters" -ErrorAction SilentlyContinue
-if ($usb.PollInterval -eq 1) { 1000 } else { 125 }
+if ($null -eq $usb -or $null -eq $usb.PollInterval) {
+    -1
+} else {
+    $pi = [double]($usb.PollInterval -as [double])
+    if ($pi -gt 0) {
+        [math]::Round(1000.0 / $pi, 0)
+    } else {
+        -1
+    }
+}
 '''
             stdout, _, rc = self._run_ps_query(script, timeout=8)
             if rc == 0:
-                return float(stdout or 1000)
+                hz = float(stdout or 0)
+                if hz > 0:
+                    return hz
         except Exception:
             pass
-        return 1000.0
+        return 0.0
+
+    def _get_usb_input_rates(self):
+        """Compat helper para telemetria de input/USB."""
+        usb_hz = float(self._get_usb_polling_rate())
+        usb_ms = (1000.0 / usb_hz) if usb_hz > 0 else 0.0
+        return {
+            'usb_hz': usb_hz,
+            'usb_ms': usb_ms,
+            'input_hz': usb_hz,
+        }
 
     def _get_hpet_enabled_status(self):
         if platform.system() != 'Windows':
@@ -5922,7 +6014,7 @@ if ($usb.PollInterval -eq 1) { 1000 } else { 125 }
         return 0.0
 
     def _get_live_windows_metrics(self):
-        """Obtém métricas em tempo real de CPU e RAM via CIM em um único lote de consulta."""
+        """Obtém métricas em tempo real de CPU/RAM com amostragem curta dupla."""
         ps_script = (
             "$cpu = Get-CimInstance Win32_Processor | Select-Object -First 1 MaxClockSpeed; "
             "$perf = Get-CimInstance Win32_PerfFormattedData_Counters_ProcessorInformation | "
@@ -5953,16 +6045,57 @@ if ($usb.PollInterval -eq 1) { 1000 } else { 125 }
             "  FreeMemKB = [double]$os.FreePhysicalMemory "
             "} | ConvertTo-Json -Compress"
         )
-        try:
+
+        def _collect_once(timeout_sec=4):
             result = subprocess.run(
                 ['powershell', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', ps_script],
-                capture_output=True, text=True, timeout=6
+                capture_output=True, text=True, timeout=timeout_sec
             )
             raw = (result.stdout or '').strip()
             if not raw:
                 return None
             data = json.loads(raw)
             return data if isinstance(data, dict) else None
+
+        def _num(dct, key, default=0.0):
+            try:
+                return float((dct or {}).get(key, default) or default)
+            except Exception:
+                return float(default)
+
+        def _merge_samples(a, b):
+            if not isinstance(a, dict):
+                return b if isinstance(b, dict) else None
+            if not isinstance(b, dict):
+                return a
+
+            merged = dict(a)
+
+            # Captura picos transitórios para sinais de latência.
+            for key in ('DpcPct', 'InterruptPct', 'DpcRate', 'IrqRate', 'QueueLen', 'CtxSwitch'):
+                merged[key] = max(_num(a, key, 0.0), _num(b, key, 0.0))
+
+            # Uso geral: média para reduzir ruído entre amostras.
+            for key in ('CpuUsePct', 'PerfPct'):
+                merged[key] = (_num(a, key, 0.0) + _num(b, key, 0.0)) / 2.0
+
+            # Base clock/memória: segunda leitura tende a estar mais "quente".
+            for key in ('MaxClockSpeed', 'TotalMemKB', 'FreeMemKB'):
+                merged[key] = b.get(key, a.get(key))
+
+            # Núcleos: prioriza última leitura válida.
+            if isinstance(b.get('PerCore'), list) and b.get('PerCore'):
+                merged['PerCore'] = b.get('PerCore')
+            elif isinstance(a.get('PerCore'), list):
+                merged['PerCore'] = a.get('PerCore')
+
+            return merged
+
+        try:
+            sample_a = _collect_once(timeout_sec=4)
+            time.sleep(0.18)
+            sample_b = _collect_once(timeout_sec=4)
+            return _merge_samples(sample_a, sample_b)
         except Exception:
             return None
 
@@ -6018,7 +6151,7 @@ if ($usb.PollInterval -eq 1) { 1000 } else { 125 }
             if self._input_lag_hint_label:
                 self._input_lag_hint_label.setText(
                     f"DPC 0.0% | IRQ 0.0% | Fila 0.0\n"
-                    f"Timer {timer_ms:.2f}ms | CPU Park 0% | USB 1000Hz | CFG 0%"
+                    f"Timer {timer_ms:.2f}ms | CPU Park N/A | USB N/A | CFG 0%"
                 )
 
     def _get_inputlag_tweak_state(self, force_refresh=False):
@@ -6028,7 +6161,6 @@ if ($usb.PollInterval -eq 1) { 1000 } else { 125 }
 
         default_state = {
             'score': 0.0,
-            'power': False,
             'mouse_keys': False,
             'mouse_raw': False,
             'mouse_hover_zero': False,
@@ -6038,7 +6170,6 @@ if ($usb.PollInterval -eq 1) { 1000 } else { 125 }
             'menu_delay_zero': False,
             'system_resp_zero': False,
             'tcp_tuned': False,
-            'power_throttling_off': False,
             'games_task': False,
         }
 
@@ -6048,8 +6179,6 @@ if ($usb.PollInterval -eq 1) { 1000 } else { 125 }
             return dict(default_state)
 
         script = r'''
-$activeScheme = (powercfg /getactivescheme) -join " "
-
 $mouse = Get-ItemProperty -Path "HKCU:\Control Panel\Mouse" -ErrorAction SilentlyContinue
 $mouseKeys = Get-ItemProperty -Path "HKCU:\Control Panel\Accessibility\MouseKeys" -ErrorAction SilentlyContinue
 $usb = Get-ItemProperty -Path "HKLM:\SYSTEM\CurrentControlSet\Services\usbhid\Parameters" -ErrorAction SilentlyContinue
@@ -6057,7 +6186,6 @@ $gcs = Get-ItemProperty -Path "HKCU:\System\GameConfigStore" -ErrorAction Silent
 $desk = Get-ItemProperty -Path "HKCU:\Control Panel\Desktop" -ErrorAction SilentlyContinue
 $sysProfile = Get-ItemProperty -Path "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Multimedia\SystemProfile" -ErrorAction SilentlyContinue
 $gamesTask = Get-ItemProperty -Path "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Multimedia\SystemProfile\Tasks\Games" -ErrorAction SilentlyContinue
-$powerThrottle = Get-ItemProperty -Path "HKLM:\SYSTEM\CurrentControlSet\Control\Power\PowerThrottling" -ErrorAction SilentlyContinue
 
 $tcpTuned = $false
 $ifs = Get-ChildItem "HKLM:\SYSTEM\CurrentControlSet\Services\Tcpip\Parameters\Interfaces" -ErrorAction SilentlyContinue
@@ -6069,7 +6197,6 @@ foreach ($i in $ifs) {
     }
 }
 
-$power = $activeScheme -match "Ultimate Performance|High performance|Alto desempenho|APPEX OPTIMIZER"
 $mouseKeysOn = ([string]($mouseKeys.Flags -as [string])) -eq "62"
 $mouseRaw = ($mouse.MouseSpeed -as [string]) -eq "0"
 $mouseHoverZero = ($mouse.MouseHoverTime -as [string]) -eq "0"
@@ -6078,11 +6205,9 @@ $usbPoll = ($usb.PollInterval -as [int]) -eq 1
 $gameDvrOff = ($gcs.GameDVR_Enabled -as [int]) -eq 0
 $menuZero = ($desk.MenuShowDelay -as [int]) -eq 0
 $sysRespZero = ($sysProfile.SystemResponsiveness -as [int]) -eq 0
-$powerThrottleOff = ($powerThrottle.PowerThrottlingOff -as [int]) -eq 1
 $gamesTaskOn = (($gamesTask.Priority -as [int]) -ge 6) -and (($gamesTask.'GPU Priority' -as [int]) -ge 8)
 
 $score = 0
-if ($power) { $score += 20 }
 if ($mouseKeysOn) { $score += 5 }
 if ($mouseRaw) { $score += 15 }
 if ($mouseHoverZero) { $score += 5 }
@@ -6092,12 +6217,10 @@ if ($gameDvrOff) { $score += 10 }
 if ($menuZero) { $score += 10 }
 if ($sysRespZero) { $score += 10 }
 if ($tcpTuned) { $score += 10 }
-if ($powerThrottleOff) { $score += 9 }
 if ($gamesTaskOn) { $score += 10 }
 
 [PSCustomObject]@{
     score = [math]::Min(100, $score)
-    power = $power
     mouse_keys = $mouseKeysOn
     mouse_raw = $mouseRaw
     mouse_hover_zero = $mouseHoverZero
@@ -6107,7 +6230,6 @@ if ($gamesTaskOn) { $score += 10 }
     menu_delay_zero = $menuZero
     system_resp_zero = $sysRespZero
     tcp_tuned = $tcpTuned
-    power_throttling_off = $powerThrottleOff
     games_task = $gamesTaskOn
 } | ConvertTo-Json -Compress
 '''
@@ -6211,9 +6333,11 @@ if ($gamesTaskOn) { $score += 10 }
         self._input_lag_value_label.setStyleSheet(f"color: {color}; background: transparent;")
 
         if self._input_lag_hint_label and not getattr(self, '_input_lag_opt_running', False):
+            park_txt = f"{telem['cpu_park']:.1f}%"
+            usb_txt = f"{telem['usb_hz']:.0f}Hz" if telem['usb_hz'] > 0 else "N/A"
             hint_text = (
                 f"DPC {telem['dpc_pct']:.1f}% | IRQ {telem['irq_pct']:.1f}% | Fila {telem['queue_len']:.1f}\n"
-                f"Timer {telem['timer_ms']:.2f}ms | CPU Park {telem['cpu_park']:.1f}% | USB {telem['usb_hz']:.0f}Hz | CFG {telem['cfg_score']:.0f}%"
+                f"Timer {telem['timer_ms']:.2f}ms | CPU Park {park_txt} | USB {usb_txt} | CFG {telem['cfg_score']:.0f}%"
             )
             self._input_lag_hint_label.setText(hint_text)
 

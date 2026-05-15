@@ -5327,46 +5327,8 @@ class ApexOptimizerWindow(QMainWindow):
                 detail_label.setWordWrap(True)
                 cl.addWidget(detail_label)
 
-            # Action button: abrir página do fabricante ou pesquisar o driver
-            best_info = rec.get('best_driver_info') or {}
-            url = best_info.get('url') if isinstance(best_info, dict) else None
-            if not url:
-                try:
-                    # fallback: try to resolve via helper
-                    found = find_best_perf_driver(category, device, mfg)
-                    if isinstance(found, dict):
-                        url = found.get('url')
-                except Exception:
-                    url = None
-
-            if url or device or mfg:
-                btn_layout = QHBoxLayout()
-                btn_layout.setContentsMargins(0, 0, 0, 0)
-                btn_layout.setSpacing(8)
-
-                open_btn = HoverButton("Abrir fabricante")
-                open_btn.setFont(QFont("Segoe UI", 10, QFont.Weight.Bold))
-                open_btn.set_colors(GREEN, "#39d353")
-                open_btn.setFixedHeight(26)
-                open_btn.setFixedWidth(140)
-                open_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-
-                def _open_link(u=url, dev=device, mf=mfg):
-                    try:
-                        if u:
-                            webbrowser.open(u)
-                        else:
-                            query = urllib.parse.quote_plus(f"{mf} {dev} driver")
-                            webbrowser.open(f"https://www.google.com/search?q={query}")
-                    except Exception:
-                        pass
-
-                open_btn.clicked.connect(lambda _checked=False, fn=_open_link: fn())
-                open_btn.setToolTip("Abrir página do fabricante / pesquisar versão de driver")
-
-                btn_layout.addWidget(open_btn)
-                btn_layout.addStretch()
-                cl.addLayout(btn_layout)
+            # Recomendações apenas - botões de instalação removidos conforme solicitado
+            # Apenas as informações de recomendações são mostradas
 
             self._driver_results_layout.addWidget(card)
 

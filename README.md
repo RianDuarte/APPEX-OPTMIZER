@@ -1,98 +1,133 @@
 # ⚡ APPEX OPTIMIZER
 
 <div align="center">
-  <img src="https://readme-typing-svg.demolab.com?font=Consolas&weight=700&size=24&pause=1200&color=E63946&center=true&vCenter=true&width=700&lines=Windows+Gaming+Optimizer;Desempenho%2C+lat%C3%AAncia+e+controle;Interface+limpa+e+ajustes+revers%C3%ADveis" alt="APPEX Optimizer typing" />
-
-  <p><strong>Otimizador para Windows com foco em jogos, estabilidade e ajustes seguros.</strong></p>
+  <h2>Windows Gaming Optimizer — performance, latência e estabilidade</h2>
+  <p><strong>Interface simples para diagnóstico, ajustes seguros e reversíveis em Windows.</strong></p>
 
   <p>
-    <img src="https://img.shields.io/badge/Python-3.9%2B-3776AB?style=for-the-badge&logo=python&logoColor=white" alt="Python" />
-    <img src="https://img.shields.io/badge/Windows-10%2F11-0078D4?style=for-the-badge&logo=windows&logoColor=white" alt="Windows" />
-    <img src="https://img.shields.io/badge/PySide6-Qt%20Desktop-41b883?style=for-the-badge" alt="PySide6" />
-    <img src="https://img.shields.io/badge/PyInstaller-Build-0C7BDC?style=for-the-badge" alt="PyInstaller" />
+    <img src="https://img.shields.io/badge/Python-3.9%2B-3776AB?style=flat-square&logo=python&logoColor=white" alt="Python" />
+    <img src="https://img.shields.io/badge/Platform-Windows-0078D4?style=flat-square&logo=windows&logoColor=white" alt="Windows" />
+    <img src="https://img.shields.io/badge/GUI-PySide6-41b883?style=flat-square" alt="PySide6" />
+    <img src="https://img.shields.io/badge/License-Choose--a--License-lightgrey?style=flat-square" alt="License" />
+  </p>
+
+  <!-- Placeholder animated demo (replace with an actual GIF or short video in /assets/images) -->
+  <p>
+    <img src="assets/images/demo-placeholder.gif" alt="Demo" style="max-width:700px; width:100%; border-radius:8px; box-shadow:0 6px 18px rgba(0,0,0,0.4);" />
   </p>
 </div>
 
 ---
 
-## Resumo
+## Visão geral
 
-<table>
-  <tr>
-    <td width="33%" align="center"><strong>Diagnóstico</strong><br/>Lê hardware e contexto do sistema</td>
-    <td width="33%" align="center"><strong>Otimização</strong><br/>Aplica ajustes curtos e reversíveis</td>
-    <td width="33%" align="center"><strong>Controle</strong><br/>Modo admin, logs e confirmações</td>
-  </tr>
-</table>
+APPEX OPTIMIZER é uma ferramenta orientada a jogadores e entusiastas que automatiza um conjunto de ajustes e diagnósticos no Windows com foco em:
 
-## Recursos
+- Melhorar FPS e estabilidade da GPU
+- Reduzir latência de input e jitter
+- Otimizar uso de memória e tempo de boot
+- Centralizar ajustes avançados com confirmação e reversão
 
-- Interface principal migrada para Qt/PySide6 com o mesmo conjunto de abas e ações.
-- Energia, input, rede, memória e segurança em um único painel.
-- Scan de hardware com leitura local quando disponível.
-- Ajustes sensíveis com confirmação explícita.
-- Reversão para restaurar os padrões do Windows.
+O aplicativo prioriza ações seguras e oferece avisos claros para opções de risco. Ele combina análise local de hardware com recomendações automatizadas.
 
-## Visual
+## Recursos principais
 
-<table>
-  <tr>
-    <td width="50%" align="center"><strong>Painel principal</strong><br/>Adicione aqui uma captura da tela inicial.</td>
-    <td width="50%" align="center"><strong>Página de otimização</strong><br/>Adicione aqui uma captura do fluxo de ajustes.</td>
-  </tr>
-</table>
+- Scanner de hardware e telemetria em tempo real
+- Recomendações e ações agrupadas por categoria (Sistema, Serviços, Latência, Rede, GPU)
+- Criação e aplicação de um Power Plan otimizado (APPEX POWER PLAN)
+- Interface moderna em PySide6 com cards, tooltips e área de recomendações
+- Reversão de mudanças e logs de operação
 
-## Download
+---
 
-- <a href="releases/latest"><strong>Baixar a versão compilada</strong></a>
-- <a href="releases"><strong>Ver todas as releases</strong></a>
-- Compile localmente com `BUILD.bat` se quiser gerar seu próprio executável.
+## Instalação (desenvolvimento)
+
+Recomendado: use uma virtualenv (não commite a `.venv` — já está no `.gitignore`).
+
+1. Clonar o repositório:
+
+```bash
+git clone https://github.com/RianDuarte/APPEX-OPTMIZER.git
+cd APPEX-OPTMIZER
+```
+
+2. Criar e ativar virtualenv:
+
+```powershell
+python -m venv .venv
+& .venv\Scripts\Activate.ps1
+```
+
+3. Instalar dependências:
+
+```powershell
+python -m pip install -r requirements.txt
+```
+
+4. Executar em modo dev:
+
+```powershell
+python main.py
+```
+
+> Nota: o aplicativo interage com PowerShell e APIs do Windows — execute com permissões de administrador quando necessário.
+
+---
+
+## Empacotar / Build (Windows)
+
+O projeto inclui um `BUILD.bat` para gerar um executável com PyInstaller. Em geral:
+
+```powershell
+# Executar como Administrador
+BUILD.bat
+```
+
+O arquivo final será colocado em `dist/`.
+
+---
 
 ## Uso rápido
 
-1. Abra o app como administrador.
-2. Faça o scan de hardware.
-3. Revise os módulos e aplique o que quiser.
-4. Use a reversão quando necessário.
+1. Abra o aplicativo (executável ou `python main.py`) com privilégios administrativos quando aplicar otimizações.
+2. Vá para **HARDWARE** → executar scan.
+3. Revise as recomendações em **IA ANALÍTICA**.
+4. Em **APLICAR**, selecione os módulos e clique em **APLICAR MARCADOS**.
+5. Caso necessário, use **REVERTER** para restaurar o estado anterior.
 
-Se quiser forçar a interface antiga em Tkinter, inicie com `APPEX_USE_TK=1`.
+---
 
-## Gerar o executável
+## Segurança e itens sensíveis
 
-1. Clique com o botão direito em `BUILD.bat`.
-2. Escolha **Executar como administrador**.
-3. Aguarde a compilação.
-4. O executável sairá em `dist\AppexOptimizer.exe`.
+Algumas ações são arriscadas (ex.: desativar Windows Update, Defender, isolamento de núcleo). O app sempre pede confirmação explícita para mudanças de risco e lista o impacto antes de aplicar.
 
-## Itens sensíveis
+Tenha sempre um ponto de restauração do Windows ou backup antes de usar opções de risco.
 
-- Desativar Windows Update
-- Desativar Isolamento de Núcleo
-- Desativar Print Spooler
-- Desativar Windows Defender
+---
 
-## Stack
+## Contribuição
 
-- Python
-- Qt / PySide6
-- Tkinter (fallback legado)
-- PowerShell
-- PyInstaller
-- WMI / CIM / Performance Counters
+Contribuições são bem-vindas. Recomendações:
 
-## Roadmap
+1. Abra uma issue para discutir mudanças grandes.
+2. Crie uma branch com `feature/<nome>`.
+3. Submeta um pull request focado.
 
-- [ ] Adicionar screenshots reais.
-- [ ] Publicar release com `.exe` pronto.
-- [ ] Criar GIF curto da interface.
-- [ ] Adicionar comparativo antes e depois.
+Siga as diretrizes de codificação no repositório e não inclua dependências binárias no histórico (use `.gitignore`).
 
-## Observações
+---
 
-- Alguns recursos exigem privilégios de administrador.
-- O backend de sensores é opcional.
-- Identificadores do Windows ficam em inglês por consistência técnica.
+## Desenvolvimento e depuração
+
+- Para rodar ferramentas de lint/test execute `python -m pytest` (se houver testes).
+- Para validar scripts PowerShell, use `Invoke-ScriptAnalyzer` localmente.
+
+---
 
 ## Licença
 
-Defina a licença antes de publicar o projeto no GitHub.
+Escolha uma licença antes de publicar oficialmente (ex.: MIT, Apache-2.0). Adicione o arquivo `LICENSE` na raiz.
+
+---
+
+Se quiser, eu complemento o README com screenshots reais, GIFs curtos da UI (posso gerar instruções para gravar com OBS) e um `CONTRIBUTING.md` com regras mais detalhadas.

@@ -1,0 +1,40 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Virtual environments
+.venv/
+venv/
+env/
+ENV/
+.Python
+
+# Distribution / packaging
+build/
+dist/
+*.egg-info/
+
+# Installer / compiled files
+*.exe
+*.dll
+*.pdb
+
+# Editor directories
+.vscode/
+.idea/
+
+# OS files
+.DS_Store
+Thumbs.db
+
+# Logs
+*.log
+
+# Specific large build output
+tools/lhm_bridge/publish/lhm_bridge.exe
+
+# Ignore local site-packages in virtualenv (covered by .venv/) but keep explicit entry
+.venv/Lib/site-packages/
+
+# End of file

@@ -4,13 +4,20 @@ if (-Not (Test-Path $python)) { $python = Join-Path $root '.venv\Scripts\python.
 $mainFile = Join-Path $root 'main.py'
 
 # Install debugpy if missing
-$check = & $python -c 'import importlib.util; exit(0 if importlib.util.find_spec("debugpy") else 2)' 2>$null
+& $python -c 'import importlib.util; exit(0 if importlib.util.find_spec("debugpy") else 2)' 2>$null
 if ($LASTEXITCODE -ne 0) {
 	& $python -m pip install debugpy --quiet 2>$null
 }
 
 # Start Python with debugpy elevated and hidden
-$proc = Start-Process -FilePath $python -ArgumentList "-m debugpy --listen 5678 $mainFile" -Verb RunAs -PassThru -WindowStyle Hidden -ErrorAction Stop
+Start-Process -FilePath $python -ArgumentList @(
+	'-m',
+	'debugpy',
+	'--listen',
+	'127.0.0.1:5678',
+	'--wait-for-client',
+	$mainFile
+) -Verb RunAs -PassThru -WindowStyle Hidden -ErrorAction Stop
 
 # Wait for debugpy port to open (max 15 seconds)
 $maxWait = 15
@@ -22,11 +29,13 @@ while ($elapsed -lt $maxWait) {
 		if ($conn -and $conn.TcpTestSucceeded) {
 			exit 0
 		}
-	} catch { }
-	
+	} catch {
+		$conn = $null
+	}
+
 	Start-Sleep -Milliseconds 300
 	$elapsed += 0.3
 }
 
-# Return success (VS Code can still connect)
-exit 0
+# If the port never opens, fail so VS Code does not try to attach early.
+exit 1

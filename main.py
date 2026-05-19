@@ -842,6 +842,7 @@ class AIAnalyzer:
     def _analyze_drivers_local(self, hw: dict, drivers: list) -> dict:
         now = datetime.now()
         recs = []
+        friendly_gpu_version_cache = {}
 
         def _parse_date(txt):
             s = str(txt or '').strip()
@@ -854,10 +855,69 @@ class AIAnalyzer:
                     pass
             return None
 
+        def _friendly_gpu_version(device_name, manufacturer, raw_version):
+            name = str(device_name or '').lower()
+            mfg = str(manufacturer or '').lower()
+            raw = str(raw_version or '').strip()
+
+            if 'nvidia' not in name and 'nvidia' not in mfg:
+                return raw or '-'
+
+            cached = friendly_gpu_version_cache.get('nvidia')
+            if cached is None:
+                cached = ''
+                try:
+                    result = subprocess.run(
+                        ['nvidia-smi', '--query-gpu=driver_version', '--format=csv,noheader,nounits'],
+                        capture_output=True, text=True, timeout=6
+                    )
+                    if result.returncode == 0:
+                        lines = [line.strip() for line in (result.stdout or '').splitlines() if line.strip()]
+                        if lines:
+                            cached = lines[0]
+                except Exception:
+                    cached = ''
+                friendly_gpu_version_cache['nvidia'] = cached
+
+            return cached or raw or '-'
+
+        def _version_tuple(value):
+            text = str(value or '').strip()
+            if not text:
+                return ()
+            parts = []
+            for chunk in re.findall(r'\d+', text):
+                try:
+                    parts.append(int(chunk))
+                except Exception:
+                    continue
+            return tuple(parts)
+
+        def _is_version_lower(current, target):
+            cur_parts = _version_tuple(current)
+            tgt_parts = _version_tuple(target)
+            if not cur_parts or not tgt_parts:
+                return str(current or '').strip() != str(target or '').strip()
+            length = max(len(cur_parts), len(tgt_parts))
+            cur_parts = cur_parts + (0,) * (length - len(cur_parts))
+            tgt_parts = tgt_parts + (0,) * (length - len(tgt_parts))
+            return cur_parts < tgt_parts
+
         def _detect_category(d):
             cls = str(d.get('device_class', '')).lower()
             name = str(d.get('device_name', '')).lower()
-            if cls == 'display' or any(x in name for x in ('geforce', 'radeon', 'graphics')):
+            if any(x in name for x in ('high definition audio', 'audio', 'sound', 'speaker', 'microphone')):
+                if 'graphics' not in name:
+                    return 'AUDIO'
+            helper_gpu_tokens = (
+                'graphics software', 'software component', 'control panel',
+                'management engine', 'command center', 'driver software'
+            )
+            if any(x in name for x in helper_gpu_tokens):
+                return 'OUTRO'
+            if cls == 'display' or any(x in name for x in ('geforce', 'radeon', 'graphics', 'intel(r) uhd', 'intel(r) iris', 'intel(r) arc')):
+                return 'GPU'
+            if 'nvidia' in name and 'audio' not in name and 'sound' not in name:
                 return 'GPU'
             if cls in ('net',) or any(x in name for x in ('ethernet', 'wifi', 'wireless', 'network')):
                 return 'REDE'
@@ -865,77 +925,85 @@ class AIAnalyzer:
                 return 'AUDIO'
             if cls in ('hdc', 'scsiadapter', 'storage') or any(x in name for x in ('nvme', 'sata', 'ahci')):
                 return 'ARMAZENAMENTO'
+            if cls in ('usb', 'usbcontroller') or 'usb' in name:
+                return 'USB'
             if cls in ('system', 'processor') or any(x in name for x in ('chipset', 'smbus', 'pci express')):
                 return 'CHIPSET'
             return 'OUTRO'
 
-        grouped = {'GPU': [], 'CHIPSET': [], 'REDE': [], 'AUDIO': [], 'ARMAZENAMENTO': []}
+        grouped = {'GPU': [], 'CHIPSET': [], 'REDE': [], 'AUDIO': [], 'ARMAZENAMENTO': [], 'USB': []}
         for d in (drivers or []):
             cat = _detect_category(d)
             if cat in grouped:
                 grouped[cat].append(d)
 
-        thresholds = {'GPU': 180, 'CHIPSET': 365, 'REDE': 365, 'AUDIO': 540, 'ARMAZENAMENTO': 540}
+        thresholds = {'GPU': 180, 'CHIPSET': 365, 'REDE': 365, 'AUDIO': 540, 'ARMAZENAMENTO': 540, 'USB': 540}
 
-        for cat in ('GPU', 'CHIPSET', 'REDE', 'AUDIO', 'ARMAZENAMENTO'):
+        required_categories = [
+            'GPU', 'CHIPSET', 'REDE', 'AUDIO', 'ARMAZENAMENTO', 'USB'
+        ]
+
+        for cat in required_categories:
             items = grouped.get(cat, [])
             if not items:
                 recs.append({
                     'priority': 'CRÍTICO', 'category': cat,
-                    'status': 'Categoria não detectada.',
+                    'status': 'Driver não detectado no sistema.',
                     'current_version': '-',
                     'best_version': 'Versão oficial recomendada',
-                    'action': f'Recomendar atualização de {cat} pelo fabricante.',
-                    'detail': 'Sem driver adequado, pode perder FPS.'
+                    'action': f'Instalar driver oficial de {cat}.' ,
+                    'detail': 'Se o hardware existir no PC, use o pacote do fabricante para melhor desempenho.'
                 })
                 continue
 
-            newest = sorted(items, key=lambda d: (
+            sorted_items = sorted(items, key=lambda d: (
                 _parse_date(d.get('driver_date')) or datetime(2000, 1, 1)
-            ), reverse=True)[0]
+            ), reverse=True)
 
-            dname = str(newest.get('device_name', 'Dispositivo'))
-            mfg = str(newest.get('manufacturer', 'Desconhecido'))
-            ver = str(newest.get('driver_version', '-'))
-            ddate = _parse_date(newest.get('driver_date'))
-            age_days = (now - ddate).days if ddate else None
-            age_txt = f'{age_days} dias' if isinstance(age_days, int) else 'data indisponível'
+            for item in sorted_items:
+                dname = str(item.get('device_name', 'Dispositivo'))
+                mfg = str(item.get('manufacturer', 'Desconhecido'))
+                raw_ver = str(item.get('driver_version', '-'))
+                ver = _friendly_gpu_version(dname, mfg, raw_ver) if cat == 'GPU' else raw_ver
+                ddate = _parse_date(item.get('driver_date'))
+                age_days = (now - ddate).days if ddate else None
+                age_txt = f'{age_days} dias' if isinstance(age_days, int) else 'data indisponível'
 
-            # Find best performance driver for this hardware
-            best_driver = find_best_perf_driver(cat, dname, mfg)
-            best_version = best_driver.get('version', 'Versão mais recente estável') if best_driver else 'Versão mais recente estável'
+                # Find best performance driver for this hardware
+                best_driver = find_best_perf_driver(cat, dname, mfg)
+                best_version = best_driver.get('version', 'Versão mais recente estável') if best_driver else 'Versão mais recente estável'
 
-            priority = 'INFO'
-            action = 'Driver adequado instalado.'
-            detail = 'Nenhuma atualização crítica necessária.'
-            needs_update = False
+                priority = 'INFO'
+                action = 'Driver adequado instalado.'
+                detail = 'Nenhuma atualização crítica necessária.'
+                needs_update = False
 
-            if 'microsoft' in mfg.lower() and cat in ('GPU', 'CHIPSET', 'REDE'):
-                priority = 'ALTO'
-                action = f'Substituir driver genérico Microsoft por oficial de {cat}.'
-                detail = 'Drivers genéricos reduzem desempenho.'
-                needs_update = True
-            elif best_driver and ver != best_driver.get('version'):
-                priority = 'ALTO'
-                action = f'Atualizar {cat} para versão ideal de performance.'
-                detail = f'Versão atual ({ver}) não é a ideal para máximo desempenho.'
-                needs_update = True
-            elif isinstance(age_days, int) and age_days > thresholds.get(cat, 365):
-                priority = 'MÉDIO'
-                action = f'Atualizar {cat} para versão mais recente.'
-                detail = f'Driver atual antigo ({age_txt}).'
-                needs_update = True
+                if 'microsoft' in mfg.lower() and cat in ('GPU', 'CHIPSET', 'REDE', 'AUDIO', 'ARMAZENAMENTO', 'USB'):
+                    priority = 'ALTO'
+                    action = f'Substituir driver genérico Microsoft por oficial de {cat}.'
+                    detail = 'Drivers genéricos podem reduzir desempenho e estabilidade.'
+                    needs_update = True
+                elif best_driver and _is_version_lower(ver, best_driver.get('version')):
+                    priority = 'ALTO'
+                    action = f'Atualizar {cat} para versão ideal de performance.'
+                    detail = f'Versão atual ({ver}) não é a ideal para máximo desempenho.'
+                    needs_update = True
+                elif isinstance(age_days, int) and age_days > thresholds.get(cat, 365):
+                    priority = 'MÉDIO'
+                    action = f'Atualizar {cat} para versão mais recente.'
+                    detail = f'Driver atual antigo ({age_txt}).'
+                    needs_update = True
 
-            recs.append({
-                'priority': priority, 'category': cat,
-                'status': f'{dname} | {mfg} | {age_txt}',
-                'current_version': ver,
-                'best_version': best_version,
-                'action': action, 'detail': detail,
-                'device_name': dname, 'manufacturer': mfg,
-                'needs_update': needs_update,
-                'best_driver_info': best_driver
-            })
+                recs.append({
+                    'priority': priority, 'category': cat,
+                    'status': f'{dname} | {mfg} | {age_txt}',
+                    'current_version': ver,
+                    'best_version': best_version,
+                    'action': action, 'detail': detail,
+                    'device_name': dname, 'manufacturer': mfg,
+                    'needs_update': needs_update,
+                    'best_driver_info': best_driver
+                })
 
         return {
             'summary': f'Varredura: {len(drivers or [])} drivers, {sum(1 for r in recs if r["priority"] in ("CRÍTICO", "ALTO"))} alertas.',
@@ -2337,12 +2405,85 @@ class DriverScanWorker(QThread):
 
     def _collect_driver_inventory(self):
         try:
+            def _is_display_name(name: str) -> bool:
+                text = str(name or '').strip().lower()
+                if not text:
+                    return False
+                return any(token in text for token in (
+                    'graphics', 'graphic', 'display adapter', 'display controller',
+                    'video controller', 'vga', 'geforce', 'radeon', 'intel(r) uhd',
+                    'intel(r) iris', 'intel(r) arc', 'intel(r) graphics'
+                ))
+
+            def _is_aux_display_name(name: str) -> bool:
+                text = str(name or '').strip().lower()
+                return any(token in text for token in (
+                    'graphics software', 'software component', 'control panel',
+                    'management engine', 'command center', 'driver software'
+                ))
+
+            def _parse_driver_date(text):
+                raw_text = str(text or '').strip()
+                if not raw_text:
+                    return None
+                candidates = []
+                digits = ''.join(ch for ch in raw_text if ch.isdigit())
+                if len(digits) >= 14:
+                    candidates.append((digits[:14], '%Y%m%d%H%M%S'))
+                if len(digits) >= 8:
+                    candidates.append((digits[:8], '%Y%m%d'))
+                candidates.extend([
+                    (raw_text[:10], '%Y-%m-%d'),
+                    (raw_text[:10], '%Y/%m/%d'),
+                    (raw_text[:10], '%d/%m/%Y'),
+                    (raw_text[:10], '%m/%d/%Y'),
+                ])
+                for value, fmt in candidates:
+                    try:
+                        return datetime.strptime(value, fmt)
+                    except Exception:
+                        continue
+                return None
+
+            def _normalize_key(text):
+                return re.sub(r'[^a-z0-9]+', '', str(text or '').lower())
+
+            ps_script = (
+                "$packages = @{}; $current = @{}; "
+                "function Flush-Package([hashtable]$pkg) { "
+                "  if (-not $pkg.ContainsKey('driver_version')) { return } "
+                "  $version = [string]$pkg['driver_version']; "
+                "  if ([string]::IsNullOrWhiteSpace($version)) { return } "
+                "  foreach ($keyName in @('published_name', 'original_name')) { "
+                "    if ($pkg.ContainsKey($keyName)) { "
+                "      $key = [string]$pkg[$keyName]; "
+                "      if (-not [string]::IsNullOrWhiteSpace($key)) { $packages[$key.ToLowerInvariant()] = $version } "
+                "    } "
+                "  } "
+                "}; "
+                "$pnputilLines = pnputil /enum-drivers; foreach ($line in $pnputilLines) { "
+                "  $raw = [string]$line; $raw = $raw.TrimEnd(); "
+                "  if ([string]::IsNullOrWhiteSpace($raw)) { if ($current.Count) { Flush-Package $current; $current = @{} }; continue }; "
+                "  if ($raw -notmatch ':') { continue }; "
+                "  $parts = $raw -split ':', 2; $label = $parts[0].Trim().ToLowerInvariant(); $value = $parts[1].Trim(); "
+                "  if ($label -eq 'published name' -or $label -eq 'nome publicado') { $current['published_name'] = $value } "
+                "  elseif ($label -eq 'original name' -or $label -eq 'nome original') { $current['original_name'] = $value } "
+                "  elseif ($label -eq 'driver version' -or $label -eq 'versão do driver' -or $label -eq 'versao do driver') { $current['driver_version'] = ($value -split '\\s+')[-1].Trim() } "
+                "}; "
+                "if ($current.Count) { Flush-Package $current }; "
+                "$items = @(); "
+                "Get-CimInstance Win32_PnPSignedDriver -ErrorAction SilentlyContinue | ForEach-Object { "
+                "  if ($_.DeviceName -and $_.DeviceClass) { $inf = [string]$_.InfName; if ([string]::IsNullOrWhiteSpace($inf)) { $inf = [string]$_.InfPath }; $pkg = ''; if (-not [string]::IsNullOrWhiteSpace($inf)) { $key = $inf.ToLowerInvariant(); if ($packages.ContainsKey($key)) { $pkg = [string]$packages[$key] } }; $items += [PSCustomObject]@{ DeviceName = $_.DeviceName; DriverVersion = $_.DriverVersion; PackageVersion = $pkg; DriverDate = $_.DriverDate; Manufacturer = $_.Manufacturer; DeviceClass = $_.DeviceClass; InfName = $_.InfName; InfPath = $_.InfPath; DriverProviderName = $_.DriverProviderName } } "
+                "}; "
+                "Get-CimInstance Win32_VideoController -ErrorAction SilentlyContinue | ForEach-Object { "
+                "  if ($_.Name) { $inf = [string]$_.InfName; if ([string]::IsNullOrWhiteSpace($inf)) { $inf = [string]$_.InfPath }; $pkg = ''; if (-not [string]::IsNullOrWhiteSpace($inf)) { $key = $inf.ToLowerInvariant(); if ($packages.ContainsKey($key)) { $pkg = [string]$packages[$key] } }; $items += [PSCustomObject]@{ DeviceName = $_.Name; DriverVersion = $_.DriverVersion; PackageVersion = $pkg; DriverDate = $_.DriverDate; Manufacturer = $_.AdapterCompatibility; DeviceClass = 'Display'; InfName = $_.InfName; InfPath = $_.InfPath; DriverProviderName = $_.AdapterCompatibility } } "
+                "}; "
+                "$items | ConvertTo-Json -Compress -Depth 4"
+            )
             r = subprocess.run(
                 ['powershell', '-NoProfile', '-NonInteractive',
                  '-ExecutionPolicy', 'Bypass', '-Command',
-                 "Get-CimInstance Win32_PnPSignedDriver -ErrorAction SilentlyContinue | "
-                 "Select-Object DeviceName,DriverVersion,DriverDate,Manufacturer,DeviceClass | "
-                 "ConvertTo-Json -Compress"],
+                 ps_script],
                 capture_output=True, text=True, timeout=42
             )
             raw = (r.stdout or '').strip()
@@ -2351,20 +2492,56 @@ class DriverScanWorker(QThread):
             data = json.loads(raw)
             if isinstance(data, dict):
                 data = [data]
-            result = []
+            result_by_key = {}
+
+            def _rank_record(entry):
+                date_value = entry.get('_date_value')
+                version_text = str(entry.get('driver_version', '') or '')
+                has_package_version = bool(str(entry.get('package_version', '') or '').strip())
+                return (
+                    has_package_version,
+                    date_value is not None,
+                    date_value or datetime(2000, 1, 1),
+                    version_text,
+                )
+
             for item in (data or []):
                 if not isinstance(item, dict):
                     continue
                 name = str(item.get('DeviceName', '') or '').strip()
                 if not name:
                     continue
-                result.append({
+                device_class = str(item.get('DeviceClass', '') or '')
+                if device_class.lower() == 'display' and _is_aux_display_name(name):
+                    continue
+                driver_version = str(item.get('DriverVersion', '') or '')
+                driver_date = str(item.get('DriverDate', '') or '')[:10]
+                manufacturer = str(item.get('Manufacturer', '') or '')
+                inf_name = str(item.get('InfName', '') or item.get('InfPath', '') or '').strip().lower()
+                package_version = str(item.get('PackageVersion', '') or '').strip()
+                final_version = package_version or driver_version
+                dedupe_key = (device_class.lower(), _normalize_key(name))
+                current = {
                     'device_name': name,
-                    'driver_version': str(item.get('DriverVersion', '') or ''),
-                    'driver_date': str(item.get('DriverDate', '') or '')[:10],
-                    'manufacturer': str(item.get('Manufacturer', '') or ''),
-                    'device_class': str(item.get('DeviceClass', '') or ''),
-                })
+                    'driver_version': final_version,
+                    'raw_driver_version': driver_version,
+                    'package_version': package_version,
+                    'driver_date': driver_date,
+                    'manufacturer': manufacturer,
+                    'device_class': device_class,
+                    'inf_name': inf_name,
+                    '_date_value': None,
+                }
+                current['_date_value'] = _parse_driver_date(driver_date)
+                existing = result_by_key.get(dedupe_key)
+                if existing is None or _rank_record(current) > _rank_record(existing):
+                    result_by_key[dedupe_key] = current
+
+            result = []
+            for item in result_by_key.values():
+                item.pop('_date_value', None)
+                result.append(item)
+            result.sort(key=lambda d: (str(d.get('device_class', '')), str(d.get('device_name', ''))))
             return result
         except:
             return []
@@ -2378,6 +2555,7 @@ class ADBCommandWorker(QThread):
         self._adb_dir = adb_dir
         self._commands = commands
         self._description = description
+        self._adb_exe = ""
 
     def run(self):
         try:
@@ -2385,29 +2563,27 @@ class ADBCommandWorker(QThread):
                 self.finished_signal.emit(False, self._description, 'Nenhum comando informado.')
                 return
 
-            command_line = f'cd /d "{self._adb_dir}" && ' + ' && '.join(self._commands)
-            if os.name == 'nt':
+            adb_exe = self._adb_exe or 'adb.exe'
+
+            for raw_command in self._commands:
+                command_parts = [part for part in str(raw_command).split() if part]
+                if not command_parts:
+                    continue
+
                 result = subprocess.run(
-                    ['cmd.exe', '/c', command_line],
+                    [adb_exe, *command_parts],
                     cwd=self._adb_dir,
                     capture_output=True,
                     text=True,
                     timeout=45,
-                    creationflags=subprocess.CREATE_NO_WINDOW,
-                )
-            else:
-                result = subprocess.run(
-                    command_line,
-                    cwd=self._adb_dir,
-                    capture_output=True,
-                    text=True,
-                    timeout=45,
-                    shell=True,
+                    shell=False,
                 )
 
-            output = (result.stdout or result.stderr or '').strip()
-            ok = result.returncode == 0
-            self.finished_signal.emit(ok, self._description, output)
+                if result.returncode != 0:
+                    self.finished_signal.emit(False, self._description, 'Falha ao executar o ADB.')
+                    return
+
+            self.finished_signal.emit(True, self._description, '')
         except Exception as e:
             self.finished_signal.emit(False, self._description, str(e))
 
@@ -3451,6 +3627,8 @@ class ApexOptimizerWindow(QMainWindow):
         self._adb_button_glow_phase = 0
         self._adb_busy_timer = QTimer(self)
         self._adb_busy_timer.timeout.connect(self._tick_adb_busy_animation)
+        self._adb_notice_timer = QTimer(self)
+        self._adb_notice_timer.timeout.connect(self._update_adb_emulator_notice)
         self._cpu_topology = CpuTopology()
         self._cpu_has_pe = bool(
             getattr(self._cpu_topology, 'hybrid', False)
@@ -4477,22 +4655,84 @@ class ApexOptimizerWindow(QMainWindow):
         return os.path.join(os.path.dirname(os.path.abspath(__file__)), 'assets', 'adb')
 
     def _get_adb_exe(self) -> str:
-        return os.path.join(self._get_adb_dir(), 'adb.exe')
+        base_dir = os.path.dirname(os.path.abspath(__file__))
+        candidates = [
+            os.path.join(base_dir, 'assets', 'adb', 'adb.exe'),
+            os.path.join(base_dir, 'assets', 'adb', 'HD-Adb.exe'),
+            shutil.which('adb.exe'),
+            shutil.which('adb'),
+        ]
+
+        if os.name == 'nt':
+            candidates.extend([
+                r'C:\Program Files\BlueStacks_nxt\HD-Adb.exe',
+                r'C:\Program Files\BlueStacks\HD-Adb.exe',
+                r'C:\Program Files\BlueStacks_msi2\HD-Adb.exe',
+                r'C:\Program Files\BlueStacks_nxt\adb.exe',
+                r'C:\Program Files\BlueStacks\adb.exe',
+            ])
+
+        for candidate in candidates:
+            if candidate and os.path.isfile(candidate):
+                return candidate
+
+        return ""
+
+    def _is_emulator_running(self) -> bool:
+        targets = {
+            'hd-player', 'appplayer', 'androidemulatoren', 'dnplayer',
+            'nemuplayer', 'aow_exe', 'hd-player.exe', 'appplayer.exe',
+            'androidemulatoren.exe', 'dnplayer.exe', 'nemuplayer.exe',
+            'aow_exe.exe',
+        }
+
+        if PSUTIL_OK:
+            try:
+                for proc in psutil.process_iter(attrs=['name']):
+                    try:
+                        proc_name = (proc.info.get('name') or '').strip().lower()
+                    except Exception:
+                        continue
+                    if proc_name in targets:
+                        return True
+            except Exception:
+                pass
+
+        return False
+
+    def _update_adb_emulator_notice(self):
+        notice_label = getattr(self, '_adb_emulator_notice', None)
+        if notice_label is None:
+            return
+
+        if self._is_emulator_running():
+            notice_label.hide()
+            notice_label.setText("")
+            return
+
+        notice_label.setText("Abra o emulador antes de iniciar o ADB.")
+        notice_label.setStyleSheet(f"color: {YELLOW}; background: transparent;")
+        notice_label.show()
 
     def _run_adb_commands(self, commands: list, description: str):
         adb_dir = self._get_adb_dir()
         adb_exe = self._get_adb_exe()
+        if not adb_exe:
+            self._adb_status_label.setText("ADB não encontrado")
+            self._adb_status_label.setStyleSheet(f"color: {RED2}; background: transparent;")
+            self._set_status("ADB não encontrado", RED2)
+            self._log_widget.append_log("[ADB] Nenhum executável de ADB foi encontrado.", "error")
+            self._update_adb_emulator_notice()
+            return
+
+        adb_dir = os.path.dirname(adb_exe)
+
         if not os.path.isdir(adb_dir):
             self._adb_status_label.setText("Pasta do ADB não encontrada")
             self._adb_status_label.setStyleSheet(f"color: {RED2}; background: transparent;")
             self._set_status("Pasta assets/adb não encontrada", RED2)
             self._log_widget.append_log("[ADB] Pasta assets/adb não encontrada.", "error")
-            return
-        if not os.path.isfile(adb_exe) and not shutil.which('adb'):
-            self._adb_status_label.setText("adb.exe não encontrado")
-            self._adb_status_label.setStyleSheet(f"color: {RED2}; background: transparent;")
-            self._set_status("ADB não encontrado", RED2)
-            self._log_widget.append_log("[ADB] adb.exe não encontrado em assets/adb.", "error")
+            self._update_adb_emulator_notice()
             return
 
         if self._adb_worker and self._adb_worker.isRunning():
@@ -4502,6 +4742,7 @@ class ApexOptimizerWindow(QMainWindow):
             return
 
         self._adb_worker = ADBCommandWorker(adb_dir, commands, description, self)
+        self._adb_worker._adb_exe = adb_exe
         self._adb_worker.finished_signal.connect(self._on_adb_command_finished)
         self._start_adb_busy_animation(description)
         self._set_adb_controls_busy(True, description)
@@ -4521,30 +4762,34 @@ class ApexOptimizerWindow(QMainWindow):
         self._finish_adb_command(ok, description, output)
 
     def _finish_adb_command(self, ok: bool, description: str, output: str):
+        is_connect_action = 'conectar' in description.lower()
+        if ok:
+            self._adb_started = True if 'start-server' in description.lower() or 'iniciar' in description.lower() else self._adb_started
+            if is_connect_action:
+                self._adb_connected = True
         self._stop_adb_busy_animation()
         self._set_adb_controls_busy(False, description)
         self._adb_pending_action = ""
         if ok:
-            self._adb_started = True if 'start-server' in description.lower() or 'iniciar' in description.lower() else self._adb_started
-            if 'conectar' in description.lower():
-                self._adb_connected = True
-            self._adb_status_label.setText("Conectado ao ADB" if self._adb_connected else "ADB iniciado")
+            if is_connect_action:
+                status_text = "ADB conectado com sucesso"
+            else:
+                status_text = "ADB iniciado com sucesso"
+            self._adb_status_label.setText(status_text)
             self._adb_status_label.setStyleSheet(f"color: {GREEN}; background: transparent;")
-            self._set_status(f"ADB OK — {description}", GREEN)
+            self._set_status(status_text, GREEN)
             self._log_widget.append_log(f"[ADB] {description} concluído.", "ok")
-            if output:
-                self._log_widget.append_log(output, "info")
             if 'iniciar' in description.lower() and hasattr(self, '_adb_connect_button'):
                 self._adb_connect_button.setEnabled(True)
         else:
-            self._adb_status_label.setText("Falha no ADB")
+            status_text = "Falha ao conectar no ADB" if is_connect_action else "Falha ao iniciar o ADB"
+            self._adb_status_label.setText(status_text)
             self._adb_status_label.setStyleSheet(f"color: {RED2}; background: transparent;")
-            self._set_status(f"Falha no ADB — {description}", RED2)
+            self._set_status(status_text, RED2)
             self._log_widget.append_log(f"[ADB] Falha em {description}.", "error")
-            if output:
-                self._log_widget.append_log(output, "error")
             if 'iniciar' in description.lower() and hasattr(self, '_adb_connect_button'):
                 self._adb_connect_button.setEnabled(False)
+        self._update_adb_emulator_notice()
 
     def _start_adb_busy_animation(self, description: str):
         self._adb_busy = True
@@ -4639,11 +4884,20 @@ class ApexOptimizerWindow(QMainWindow):
         return glow
 
     def _start_adb_server(self):
+        if not self._is_emulator_running():
+            self._adb_connected = False
+            self._adb_started = False
+            self._adb_status_label.setText("Abra o emulador para iniciar o ADB")
+            self._adb_status_label.setStyleSheet(f"color: {YELLOW}; background: transparent;")
+            self._set_status("Abra o emulador antes de iniciar o ADB", YELLOW)
+            self._log_widget.append_log("[ADB] Emulador não encontrado. Abra o HD-Player.exe antes de iniciar o ADB.", "info")
+            self._update_adb_emulator_notice()
+            return
         self._adb_connected = False
-        self._run_adb_commands(['adb.exe kill-server', 'adb.exe start-server'], 'Iniciar ADB')
+        self._run_adb_commands(['kill-server', 'start-server'], 'Iniciar ADB')
 
     def _connect_adb_emulator(self):
-        self._run_adb_commands(['adb.exe connect 127.0.0.1:5555'], 'Conectar ao emulador')
+        self._run_adb_commands(['connect 127.0.0.1:5555'], 'Conectar ao emulador')
 
     def _build_page_adb(self):
         page = QWidget()
@@ -4779,11 +5033,14 @@ class ApexOptimizerWindow(QMainWindow):
         action_layout.addStretch(1)
         al.addWidget(action_row)
 
-        adb_hint = QLabel("Os comandos rodam em segundo plano, sem abrir janela de console para o usuário.")
-        adb_hint.setFont(QFont("Segoe UI", 10))
-        adb_hint.setStyleSheet(f"color: {WHITE2}; background: transparent;")
-        adb_hint.setWordWrap(True)
-        al.addWidget(adb_hint)
+        self._adb_emulator_notice = QLabel("")
+        self._adb_emulator_notice.setFont(QFont("Segoe UI Semibold", 10))
+        self._adb_emulator_notice.setWordWrap(True)
+        self._adb_emulator_notice.setStyleSheet(f"color: {YELLOW}; background: transparent;")
+        self._adb_emulator_notice.setVisible(False)
+        al.addWidget(self._adb_emulator_notice)
+        self._update_adb_emulator_notice()
+        self._adb_notice_timer.start(2000)
 
         layout.addWidget(action_card)
 
@@ -5830,6 +6087,7 @@ class ApexOptimizerWindow(QMainWindow):
             'REDE': '🌐',
             'AUDIO': '🔊',
             'ARMAZENAMENTO': '💿',
+            'USB': '🔌',
             'OUTRO': '📦',
         }
 

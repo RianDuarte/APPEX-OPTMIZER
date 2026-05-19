@@ -1,9 +1,14 @@
 @echo off
-title APPEX OPTIMIZER — Build Script
+setlocal enableextensions
+title APPEX OPTIMIZER - Build Script
 color 0C
 
-if exist "tools\lhm_bridge\publish\lhm_bridge.exe" set "SENSOR_EXE=%cd%\tools\lhm_bridge\publish\lhm_bridge.exe"
-if exist "tools\lhm_bridge\publish" set "SENSOR_DIR=%cd%\tools\lhm_bridge\publish"
+set "ROOT=%~dp0"
+pushd "%ROOT%"
+
+if exist "build" rmdir /s /q "build"
+if exist "dist" rmdir /s /q "dist"
+
 echo  =============================================================
 echo.
 
@@ -33,7 +38,7 @@ echo.
 
 :: Instalar dependências
 echo  [*] Instalando dependencias...
-pip install -r requirements.txt --quiet
+python -m pip install -r requirements.txt --quiet
 if errorlevel 1 (
     echo  [ERRO] Falha ao instalar dependencias
     pause
@@ -48,32 +53,22 @@ echo  (Isso pode demorar 1-3 minutos...)
 echo.
 
 set "APP_ICON_ARG="
-if exist "assets\apex_optimize_logo.ico" set "APP_ICON_ARG=--icon assets\apex_optimize_logo.ico"
-if exist "apex_optimize_logo.ico" set "APP_ICON_ARG=--icon apex_optimize_logo.ico"
-if exist "assets\appex_logo.ico" set "APP_ICON_ARG=--icon assets\appex_logo.ico"
-if exist "appex_logo.ico" set "APP_ICON_ARG=--icon appex_logo.ico"
+if exist "%ROOT%assets\apex_optimize_logo.ico" set "APP_ICON_ARG=--icon %ROOT%assets\apex_optimize_logo.ico"
+if not defined APP_ICON_ARG if exist "%ROOT%assets\appex_logo.ico" set "APP_ICON_ARG=--icon %ROOT%assets\appex_logo.ico"
 
-set "APP_LOGO_DATA_ARG="
-if exist "assets\apex_optimize_logo_transparent.png" set "APP_LOGO_DATA_ARG=--add-data assets\apex_optimize_logo_transparent.png;assets"
-if exist "apex_optimize_logo_transparent.png" set "APP_LOGO_DATA_ARG=--add-data apex_optimize_logo_transparent.png;."
-if exist "assets\apex_optimize_logo.png" set "APP_LOGO_DATA_ARG=--add-data assets\apex_optimize_logo.png;assets"
-if exist "apex_optimize_logo.png" set "APP_LOGO_DATA_ARG=--add-data apex_optimize_logo.png;."
-if exist "assets\appex_logo.png" set "APP_LOGO_DATA_ARG=--add-data assets\appex_logo.png;assets"
-if exist "appex_logo.png" set "APP_LOGO_DATA_ARG=--add-data appex_logo.png;."
+set "APP_DATA_ARGS="
+if exist "%ROOT%assets" set "APP_DATA_ARGS=%APP_DATA_ARGS% --add-data %ROOT%assets;assets"
+if exist "%ROOT%tools\lhm_bridge\publish" set "APP_DATA_ARGS=%APP_DATA_ARGS% --add-data %ROOT%tools\lhm_bridge\publish;tools\lhm_bridge\publish"
 
-set "APP_WINDOW_ICONS_DATA_ARG="
-if exist "assets\icones.png" set "APP_WINDOW_ICONS_DATA_ARG=--add-data assets\icones.png;assets"
-if exist "icones.png" set "APP_WINDOW_ICONS_DATA_ARG=--add-data icones.png;."
-
-REM 🔥 Usa python -m para não depender do PATH
+REM Usa python -m para nao depender do PATH
 python -m PyInstaller ^
+    --clean ^
     --onefile ^
     --windowed ^
     --name "AppexOptimizer" ^
     --uac-admin ^
     %APP_ICON_ARG% ^
-    %APP_LOGO_DATA_ARG% ^
-    %APP_WINDOW_ICONS_DATA_ARG% ^
+    %APP_DATA_ARGS% ^
     --noconfirm ^
     main.py
 
@@ -90,43 +85,9 @@ echo  [OK] AppexOptimizer.exe criado em: dist\AppexOptimizer.exe
 echo  ============================================================
 echo.
 
-echo  [*] Procurando backend de sensores para copiar para dist...
-set "SENSOR_EXE="
-set "SENSOR_DIR="
-for %%F in ("LibreHardwareMonitor.exe" "OpenHardwareMonitor.exe" "LibreHardwareMonitorUI.exe") do (
-    if exist "%%~fF" set "SENSOR_EXE=%%~fF"
-    if not defined SENSOR_EXE if exist "assets\%%~F" set "SENSOR_EXE=%cd%\assets\%%~F"
-)
-
-if exist "assets\LibreHardwareMonitor\LibreHardwareMonitor.exe" set "SENSOR_DIR=%cd%\assets\LibreHardwareMonitor"
-if not defined SENSOR_DIR if exist "LibreHardwareMonitor\LibreHardwareMonitor.exe" set "SENSOR_DIR=%cd%\LibreHardwareMonitor"
-
-if defined SENSOR_EXE (
-    echo  [OK] Backend encontrado: %SENSOR_EXE%
-    copy /Y "%SENSOR_EXE%" "dist\" >nul
-    if errorlevel 1 (
-        echo  [AVISO] Nao foi possivel copiar o backend para dist.
-    ) else (
-        echo  [OK] Backend copiado para dist\
-    )
-) else (
-    echo  [AVISO] Nenhum backend de sensores foi encontrado.
-    echo  O helper oficial deve estar em tools\lhm_bridge\publish\lhm_bridge.exe
-)
-
-if defined SENSOR_DIR (
-    echo  [OK] Copiando pasta de sensores: %SENSOR_DIR%
-    if not exist "dist\lhm_bridge" mkdir "dist\lhm_bridge"
-    xcopy /E /I /Y "%SENSOR_DIR%\*" "dist\lhm_bridge\" >nul
-    if errorlevel 1 (
-        echo  [AVISO] Nao foi possivel copiar a pasta de sensores.
-    ) else (
-           echo  [OK] Pasta de sensores copiada para dist\lhm_bridge
-    )
-)
-
-if exist dist\AppexOptimizer.exe (
+if exist dist\AppexOptimizer.exe if not defined APPEX_SKIP_OPEN_DIST (
     explorer dist
 )
 
-pause
+popd
+if not defined APPEX_SKIP_OPEN_DIST pause

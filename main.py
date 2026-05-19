@@ -41,6 +41,7 @@ from PySide6.QtWidgets import (
     QGridLayout, QLabel, QPushButton, QFrame, QScrollArea,
     QTextEdit, QCheckBox, QTabBar, QStackedWidget, QSizePolicy,
     QDialog, QSpacerItem, QGraphicsDropShadowEffect, QGraphicsOpacityEffect, QToolTip,
+    QLayout,
     QProgressBar, QSplitter
 )
 from PySide6.QtCore import (
@@ -613,14 +614,27 @@ class AIAnalyzer:
     def _analyze_local(self, hw: dict) -> dict:
         recs = []
         profile = {}
+        def add_rec(priority, category, action, detail, why):
+            recs.append({
+                'priority': priority,
+                'category': category,
+                'action': action,
+                'detail': detail,
+                'why': why,
+            })
+
         ram_gb = self._parse_first_number(hw.get('ram_total', '0 GB'), 0.0)
         ram_mhz = int(self._parse_first_number(hw.get('ram_speed', '0 MHz'), 0.0))
         cpu_name = hw.get('cpu_name', '').lower()
         gpu_name = hw.get('gpu', '').lower()
+        storage_name = str(hw.get('storage', '')).lower()
+        os_name = str(hw.get('os_version', '')).lower()
         is_intel = 'intel' in cpu_name
         is_amd = 'amd' in cpu_name
         is_nvidia = 'nvidia' in gpu_name or 'geforce' in gpu_name
         is_amd_gpu = 'radeon' in gpu_name or 'rx ' in gpu_name
+        is_ssd = any(x in storage_name for x in ('nvme', 'ssd'))
+        has_hdd = any(x in storage_name for x in ('hdd', 'hard disk', 'sata')) and not is_ssd
 
         intel_gen = 0
         try:
@@ -640,53 +654,184 @@ class AIAnalyzer:
         profile['tier'] = tier
         profile['ram_gb'] = ram_gb
 
+        if tier == 'ENTRY-LEVEL':
+            add_rec(
+                'ALTO', 'PERFIL',
+                'Perfil de baixo peso recomendado para priorizar FPS estável.',
+                'Feche overlays, capture apps e tarefas em segundo plano antes de abrir jogos pesados.',
+                'Menos carga no sistema reduz stutter e libera CPU/GPU para o jogo.'
+            )
+        elif tier == 'MID-RANGE':
+            add_rec(
+                'MÉDIO', 'PERFIL',
+                'Perfil balanceado com foco em frametime mais liso.',
+                'Mantenha HAGS, modo de jogo e ajustes de prioridade em um ponto estável.',
+                'O objetivo aqui é consistência: menos variação entre picos de FPS.'
+            )
+        else:
+            add_rec(
+                'INFO', 'PERFIL',
+                'Perfil high-end permite ajustes agressivos de latência.',
+                'Você pode testar limites de FPS, HAGS e ajustes finos de GPU com mais folga.',
+                'Hardware forte responde melhor a otimizações agressivas sem perder estabilidade.'
+            )
+
+        add_rec(
+            'MÉDIO', 'INTERFACE',
+            'Desative overlays e capturas em segundo plano antes de jogar.',
+            'Steam Overlay, Discord, Xbox Game Bar, GeForce Overlay e gravadores podem roubar frametime.',
+            'Esses overlays competem por CPU, GPU e memória no momento mais sensível do jogo.'
+        )
+
+        add_rec(
+            'MÉDIO', 'JOGO',
+            'Use tela cheia exclusiva quando o jogo permitir.',
+            'Alguns jogos performam melhor em fullscreen exclusivo do que em bordeless.',
+            'A troca reduz o caminho de composição da janela e pode diminuir latência de apresentação.'
+        )
+
+        add_rec(
+            'MÉDIO', 'JOGO',
+            'Limite o FPS em um valor estável abaixo do pico do monitor.',
+            'Capar em 141/162/237 FPS, por exemplo, ajuda a segurar frametime em jogos competitivos.',
+            'Evita picos bruscos de uso e dá folga para CPU/GPU manterem consistência.'
+        )
+
+        add_rec(
+            'INFO', 'DISPLAY',
+            'Confirme se o monitor está no maior Hz disponível no Windows.',
+            'Verifique em Configurações de Tela Avançadas e no painel da GPU.',
+            'Muita gente perde desempenho visual por ficar preso em 60/120 Hz sem perceber.'
+        )
+
+        add_rec(
+            'INFO', 'GPU',
+            'Instale driver de GPU e chipset diretamente do fabricante.',
+            'Atualizações do Windows nem sempre entregam o melhor pacote para jogos.',
+            'Driver oficial costuma trazer correções de estabilidade, shader cache e otimizações de jogo.'
+        )
+
+        add_rec(
+            'INFO', 'ARMAZENAMENTO',
+            'Mantenha os jogos em SSD/NVMe sempre que possível.',
+            'Se o jogo estiver em HDD, carregamentos e streaming de assets sofrem bastante.',
+            'SSD reduz travadas ao carregar mapas, texturas e shaders durante a partida.'
+        )
+
+        add_rec(
+            'INFO', 'ARMAZENAMENTO',
+            'Deixe espaço livre no disco do sistema e no disco dos jogos.',
+            'Tente manter folga real para cache, updates e arquivos temporários.',
+            'Disco muito cheio piora escrita, leitura e pode aumentar stutter em jogos pesados.'
+        )
+
+        add_rec(
+            'INFO', 'CPU',
+            'Feche launchers e apps pesados antes de abrir o jogo.',
+            'Browser, launchers, sincronizadores e chats consomem CPU, RAM e I/O sem precisar rodar junto.',
+            'Menos processos concorrendo melhora resposta do sistema e reduz ruído de fundo.'
+        )
+
+        add_rec(
+            'INFO', 'GPU',
+            'Ative ou teste ReBAR / Resizable BAR na BIOS se a placa suportar.',
+            'Requer suporte do processador, placa-mãe e GPU; vale checar no manual do hardware.',
+            'Em alguns sistemas isso melhora acesso da GPU à memória e reduz gargalos em jogos específicos.'
+        )
+
+        add_rec(
+            'INFO', 'JOGO',
+            'Ajuste primeiro sombras, reflexos e ray tracing antes de mexer no resto.',
+            'Esses itens costumam ter maior custo visual com menor impacto prático em competitivos.',
+            'Cortar os maiores vilões dá retorno maior que mexer em todo o preset ao acaso.'
+        )
+
+        if is_ssd:
+            add_rec(
+                'INFO', 'ARMAZENAMENTO',
+                'Seu sistema está em SSD/NVMe, então o foco pode ir para latência e GPU.',
+                'Quando o storage já está bom, o próximo ganho real costuma vir de CPU/GPU e overlays.',
+                'Isso evita desperdiçar tempo tentando otimizar o que já está num nível bom.'
+            )
+
+        if has_hdd:
+            add_rec(
+                'ALTO', 'ARMAZENAMENTO',
+                'Se algum jogo estiver no HDD, mover para SSD/NVMe vai ser um salto enorme.',
+                'Instalação em SSD corta carregamentos e reduz engasgos durante streaming de assets.',
+                'HDD é um gargalo clássico em jogos atuais com mapa grande e texturas pesadas.'
+            )
+
+        if 'windows 11' in os_name or 'windows 10' in os_name:
+            add_rec(
+                'INFO', 'WINDOWS',
+                'Mantenha o Windows sem apps de inicialização desnecessários.',
+                'Desinstalar lixo opcional e cortar inicialização reduz carga de fundo antes do jogo.',
+                'Menos serviços e inicializadores melhoram a resposta geral do sistema.'
+            )
+
         if ram_gb < 12:
-            recs.append({
-                'priority': 'CRÍTICO', 'category': 'RAM',
-                'action': 'RAM insuficiente para jogos competitivos.',
-                'detail': f'Você tem ~{ram_gb:.1f}GB. Recomendado: mínimo 16GB.'
-            })
+            add_rec(
+                'CRÍTICO', 'RAM',
+                'RAM insuficiente para jogos competitivos.',
+                f'Você tem ~{ram_gb:.1f}GB. Recomendado: mínimo 16GB para reduzir paginação.',
+                'Quando falta RAM, o Windows empurra dados para disco e o jogo sente quedas bruscas.'
+            )
         elif ram_gb < 15.5:
-            recs.append({
-                'priority': 'ALTO', 'category': 'RAM',
-                'action': 'RAM próxima do limite para jogos competitivos.',
-                'detail': f'Com ~{ram_gb:.1f}GB, pode haver paginação em jogos pesados.'
-            })
+            add_rec(
+                'ALTO', 'RAM',
+                'RAM próxima do limite para jogos competitivos.',
+                f'Com ~{ram_gb:.1f}GB, pode haver paginação em jogos pesados.',
+                'Jogos atuais e overlays pesam bastante em máquinas com 8 a 12 GB.'
+            )
 
         if ram_mhz > 0 and ram_mhz < 2666:
-            recs.append({
-                'priority': 'MÉDIO', 'category': 'RAM',
-                'action': f'RAM a {ram_mhz}MHz — ative XMP/EXPO na BIOS.',
-                'detail': 'Ative XMP (Intel) ou EXPO (AMD) para velocidade máxima.'
-            })
+            add_rec(
+                'MÉDIO', 'RAM',
+                f'RAM a {ram_mhz}MHz — ative XMP/EXPO na BIOS.',
+                'Ative XMP (Intel) ou EXPO (AMD) para liberar a velocidade real do kit.',
+                'Memória lenta aumenta latência geral e pode afetar FPS mínimo.'
+            )
 
         if is_intel and intel_gen >= 12:
-            recs.append({
-                'priority': 'MÉDIO', 'category': 'CPU',
-                'action': 'Intel 12ª+ — ajuste de afinidade pode ajudar.',
-                'detail': 'Teste afinidade/perfil por jogo.'
-            })
+            add_rec(
+                'MÉDIO', 'CPU',
+                'Intel 12ª+ — ajuste de afinidade pode ajudar.',
+                'Teste afinidade/perfil por jogo para priorizar P-cores em títulos sensíveis à latência.',
+                'Híbridos Intel ganham estabilidade quando o jogo evita competir com tarefas pesadas.'
+            )
 
         if is_amd:
-            recs.append({
-                'priority': 'INFO', 'category': 'CPU',
-                'action': 'AMD — ativar CPPC Preferred Cores na BIOS.',
-                'detail': 'Certifique-se que CPPC está ativo para maximizar boost.'
-            })
+            add_rec(
+                'INFO', 'CPU',
+                'AMD — ativar CPPC Preferred Cores na BIOS.',
+                'Certifique-se que CPPC está ativo para maximizar boost e resposta do scheduler.',
+                'Isso ajuda o Windows a escolher os núcleos mais fortes para o jogo.'
+            )
 
         if is_nvidia:
-            recs.append({
-                'priority': 'INFO', 'category': 'GPU',
-                'action': 'NVIDIA — ajustar perfil de desempenho.',
-                'detail': 'NVIDIA App > Gerenciar configurações 3D > Preferir desempenho máximo.'
-            })
+            add_rec(
+                'INFO', 'GPU',
+                'NVIDIA — ajustar perfil de desempenho.',
+                'NVIDIA App > Gerenciar configurações 3D > Preferir desempenho máximo e manter shaders estáveis.',
+                'Evita downclock agressivo da GPU e reduz micro-stutter em jogos competitivos.'
+            )
 
         if is_amd_gpu:
-            recs.append({
-                'priority': 'INFO', 'category': 'GPU',
-                'action': 'AMD GPU — ajuste perfil de baixa latência.',
-                'detail': 'AMD Software: Adrenalin > Jogos > Anti-Lag.'
-            })
+            add_rec(
+                'INFO', 'GPU',
+                'AMD GPU — ajuste perfil de baixa latência.',
+                'AMD Software: Adrenalin > Jogos > Anti-Lag e perfil de desempenho.',
+                'Reduz atraso de comando e deixa a resposta do frame mais direta.'
+            )
+
+        if ram_gb >= 16 and ram_mhz >= 3200:
+            add_rec(
+                'INFO', 'MEMÓRIA',
+                'Sua RAM está em faixa boa para manter jogos e apps em paralelo.',
+                'O próximo ganho costuma vir de latência, GPU e redução de processos em background.',
+                'Nessa faixa, o gargalo geralmente muda de RAM para CPU/GPU ou tarefas do Windows.'
+            )
 
         profile['recommendations'] = recs
         return profile
@@ -1644,6 +1789,15 @@ class TooltipWidget(QWidget):
             self.deleteLater()
         except Exception:
             pass
+
+
+class HoverScrollArea(QScrollArea):
+    def wheelEvent(self, event):
+        if self.rect().contains(self.mapFromGlobal(QCursor.pos())):
+            super().wheelEvent(event)
+            event.accept()
+        else:
+            event.ignore()
     
 
 
@@ -2214,6 +2368,48 @@ class DriverScanWorker(QThread):
             return result
         except:
             return []
+
+
+class ADBCommandWorker(QThread):
+    finished_signal = Signal(bool, str, str)
+
+    def __init__(self, adb_dir: str, commands: list, description: str, parent=None):
+        super().__init__(parent)
+        self._adb_dir = adb_dir
+        self._commands = commands
+        self._description = description
+
+    def run(self):
+        try:
+            if not self._commands:
+                self.finished_signal.emit(False, self._description, 'Nenhum comando informado.')
+                return
+
+            command_line = f'cd /d "{self._adb_dir}" && ' + ' && '.join(self._commands)
+            if os.name == 'nt':
+                result = subprocess.run(
+                    ['cmd.exe', '/c', command_line],
+                    cwd=self._adb_dir,
+                    capture_output=True,
+                    text=True,
+                    timeout=45,
+                    creationflags=subprocess.CREATE_NO_WINDOW,
+                )
+            else:
+                result = subprocess.run(
+                    command_line,
+                    cwd=self._adb_dir,
+                    capture_output=True,
+                    text=True,
+                    timeout=45,
+                    shell=True,
+                )
+
+            output = (result.stdout or result.stderr or '').strip()
+            ok = result.returncode == 0
+            self.finished_signal.emit(ok, self._description, output)
+        except Exception as e:
+            self.finished_signal.emit(False, self._description, str(e))
 
 
 class CpuTopology:
@@ -3243,6 +3439,18 @@ class ApexOptimizerWindow(QMainWindow):
         self._scan_worker = None
         self._optimize_worker = None
         self._driver_worker = None
+        self._adb_worker = None
+        self._adb_connected = False
+        self._adb_started = False
+        self._adb_busy = False
+        self._adb_busy_desc = ""
+        self._adb_busy_started_at = 0.0
+        self._adb_busy_phase = 0
+        self._adb_busy_min_ms = 800
+        self._adb_pending_action = ""
+        self._adb_button_glow_phase = 0
+        self._adb_busy_timer = QTimer(self)
+        self._adb_busy_timer.timeout.connect(self._tick_adb_busy_animation)
         self._cpu_topology = CpuTopology()
         self._cpu_has_pe = bool(
             getattr(self._cpu_topology, 'hybrid', False)
@@ -3420,6 +3628,7 @@ class ApexOptimizerWindow(QMainWindow):
         self._build_page_dashboard()
         self._build_page_analyze()
         self._build_page_drivers()
+        self._build_page_adb()
         self._build_page_optimize()
         self._build_page_log()
         self._build_page_settings()
@@ -3654,7 +3863,7 @@ class ApexOptimizerWindow(QMainWindow):
         self._tab_buttons = []
         tabs = [
             ('INÍCIO', 0), ('HARDWARE', 1), ('DRIVERS', 2),
-            ('APLICAR', 3), ('LOG', 4), ('SOBRE', 5),
+            ('ADB', 3), ('APLICAR', 4), ('LOG', 5), ('SOBRE', 6),
         ]
 
         for label, idx in tabs:
@@ -3833,7 +4042,7 @@ class ApexOptimizerWindow(QMainWindow):
         self._btn_optimize_main.setFont(QFont("Consolas", 15, QFont.Weight.Bold))
         self._btn_optimize_main.setMinimumHeight(56)
         self._btn_optimize_main.set_colors("#8f1021", "#b5152c")
-        self._btn_optimize_main.clicked.connect(lambda: self._show_page(3))
+        self._btn_optimize_main.clicked.connect(lambda: self._show_page(4))
         left_layout.addWidget(self._btn_optimize_main)
 
         btn_analyze = HoverButton("🔍  ANALISAR HARDWARE")
@@ -4002,11 +4211,11 @@ class ApexOptimizerWindow(QMainWindow):
 
         # IA Analítica no canto inferior direito
         self._ai_recs_container = CardWidget(RED, "#0b0b0d")
-        self._ai_recs_container.setMinimumHeight(260)
-        self._ai_recs_container.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.MinimumExpanding)
+        self._ai_recs_container.setMinimumHeight(420)
+        self._ai_recs_container.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Minimum)
         self._ai_recs_layout = self._ai_recs_container.content_layout()
-        self._ai_recs_layout.setContentsMargins(14, 12, 14, 12)
-        self._ai_recs_layout.setSpacing(8)
+        self._ai_recs_layout.setContentsMargins(14, 8, 14, 12)
+        self._ai_recs_layout.setSpacing(6)
 
         ai_title_row = QWidget()
         ai_title_row.setStyleSheet("background: transparent;")
@@ -4021,17 +4230,35 @@ class ApexOptimizerWindow(QMainWindow):
         ai_title_layout.addStretch(1)
         self._ai_recs_layout.addWidget(ai_title_row)
 
-        self._ai_recs_meta = QLabel("Fonte: Local | Atualizado agora")
+        self._ai_recs_meta = QLabel("Atualizado agora")
         self._ai_recs_meta.setFont(QFont("Consolas", 10))
         self._ai_recs_meta.setStyleSheet(f"color: {WHITE2}; background: transparent;")
         self._ai_recs_layout.addWidget(self._ai_recs_meta)
+
+        self._ai_recs_scroll = HoverScrollArea()
+        self._ai_recs_scroll.setWidgetResizable(True)
+        self._ai_recs_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self._ai_recs_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self._ai_recs_scroll.setMinimumHeight(280)
+        self._ai_recs_scroll.setStyleSheet(f"""
+            QScrollArea {{ background: transparent; border: none; }}
+            QScrollBar:vertical {{
+                background: {BG}; width: 10px; border-radius: 5px;
+            }}
+            QScrollBar::handle:vertical {{
+                background: {GRAY2}; border-radius: 5px; min-height: 26px;
+            }}
+            QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {{ height: 0px; }}
+        """)
 
         self._ai_recs_list = QWidget()
         self._ai_recs_list.setStyleSheet("background: transparent;")
         self._ai_recs_list_layout = QVBoxLayout(self._ai_recs_list)
         self._ai_recs_list_layout.setContentsMargins(0, 0, 0, 0)
         self._ai_recs_list_layout.setSpacing(6)
-        self._ai_recs_layout.addWidget(self._ai_recs_list, 1)
+        self._ai_recs_list_layout.setSizeConstraint(QLayout.SizeConstraint.SetMinimumSize)
+        self._ai_recs_scroll.setWidget(self._ai_recs_list)
+        self._ai_recs_layout.addWidget(self._ai_recs_scroll, 1)
 
         self._ai_recs_container.hide()
         right_layout.addWidget(self._ai_recs_container)
@@ -4246,6 +4473,334 @@ class ApexOptimizerWindow(QMainWindow):
     # ═══════════════════════════════════════════════════════════════════════════
     # ─── PAGE: OPTIMIZE ──────────────────────────────────────────────────────
     # ═══════════════════════════════════════════════════════════════════════════
+    def _get_adb_dir(self) -> str:
+        return os.path.join(os.path.dirname(os.path.abspath(__file__)), 'assets', 'adb')
+
+    def _get_adb_exe(self) -> str:
+        return os.path.join(self._get_adb_dir(), 'adb.exe')
+
+    def _run_adb_commands(self, commands: list, description: str):
+        adb_dir = self._get_adb_dir()
+        adb_exe = self._get_adb_exe()
+        if not os.path.isdir(adb_dir):
+            self._adb_status_label.setText("Pasta do ADB não encontrada")
+            self._adb_status_label.setStyleSheet(f"color: {RED2}; background: transparent;")
+            self._set_status("Pasta assets/adb não encontrada", RED2)
+            self._log_widget.append_log("[ADB] Pasta assets/adb não encontrada.", "error")
+            return
+        if not os.path.isfile(adb_exe) and not shutil.which('adb'):
+            self._adb_status_label.setText("adb.exe não encontrado")
+            self._adb_status_label.setStyleSheet(f"color: {RED2}; background: transparent;")
+            self._set_status("ADB não encontrado", RED2)
+            self._log_widget.append_log("[ADB] adb.exe não encontrado em assets/adb.", "error")
+            return
+
+        if self._adb_worker and self._adb_worker.isRunning():
+            self._adb_status_label.setText("ADB já está executando")
+            self._adb_status_label.setStyleSheet(f"color: {YELLOW}; background: transparent;")
+            self._log_widget.append_log("[ADB] Já existe uma operação ADB em andamento.", "info")
+            return
+
+        self._adb_worker = ADBCommandWorker(adb_dir, commands, description, self)
+        self._adb_worker.finished_signal.connect(self._on_adb_command_finished)
+        self._start_adb_busy_animation(description)
+        self._set_adb_controls_busy(True, description)
+        self._set_status(f"ADB: {description}...", YELLOW)
+        self._adb_status_label.setText(f"{description} em andamento...")
+        self._adb_status_label.setStyleSheet(f"color: {YELLOW}; background: transparent;")
+        self._log_widget.append_log(f"[ADB] {description} iniciado.", "info")
+        self._adb_worker.start()
+
+    def _on_adb_command_finished(self, ok: bool, description: str, output: str):
+        output = (output or '').strip()
+        elapsed_ms = int((time.monotonic() - self._adb_busy_started_at) * 1000)
+        remaining_ms = max(0, self._adb_busy_min_ms - elapsed_ms)
+        if remaining_ms > 0:
+            QTimer.singleShot(remaining_ms, lambda: self._finish_adb_command(ok, description, output))
+            return
+        self._finish_adb_command(ok, description, output)
+
+    def _finish_adb_command(self, ok: bool, description: str, output: str):
+        self._stop_adb_busy_animation()
+        self._set_adb_controls_busy(False, description)
+        self._adb_pending_action = ""
+        if ok:
+            self._adb_started = True if 'start-server' in description.lower() or 'iniciar' in description.lower() else self._adb_started
+            if 'conectar' in description.lower():
+                self._adb_connected = True
+            self._adb_status_label.setText("Conectado ao ADB" if self._adb_connected else "ADB iniciado")
+            self._adb_status_label.setStyleSheet(f"color: {GREEN}; background: transparent;")
+            self._set_status(f"ADB OK — {description}", GREEN)
+            self._log_widget.append_log(f"[ADB] {description} concluído.", "ok")
+            if output:
+                self._log_widget.append_log(output, "info")
+            if 'iniciar' in description.lower() and hasattr(self, '_adb_connect_button'):
+                self._adb_connect_button.setEnabled(True)
+        else:
+            self._adb_status_label.setText("Falha no ADB")
+            self._adb_status_label.setStyleSheet(f"color: {RED2}; background: transparent;")
+            self._set_status(f"Falha no ADB — {description}", RED2)
+            self._log_widget.append_log(f"[ADB] Falha em {description}.", "error")
+            if output:
+                self._log_widget.append_log(output, "error")
+            if 'iniciar' in description.lower() and hasattr(self, '_adb_connect_button'):
+                self._adb_connect_button.setEnabled(False)
+
+    def _start_adb_busy_animation(self, description: str):
+        self._adb_busy = True
+        self._adb_busy_desc = description or ""
+        self._adb_busy_started_at = time.monotonic()
+        self._adb_busy_phase = 0
+        self._adb_busy_timer.start(180)
+        self._tick_adb_busy_animation()
+
+    def _stop_adb_busy_animation(self):
+        was_started = self._adb_started
+        was_connected = self._adb_connected
+        self._adb_busy = False
+        self._adb_busy_desc = ""
+        self._adb_busy_timer.stop()
+        if hasattr(self, '_adb_start_button'):
+            if was_connected or was_started:
+                self._adb_start_button.setText("⚙️  INICIADO")
+                self._adb_start_button.set_colors("#143b2a", "#1e6f49", "#ddfff1", "#ffffff")
+                self._adb_start_button.setGraphicsEffect(self._make_adb_glow("#2fe08a", 20))
+            else:
+                self._adb_start_button.setText("⚙️  INICIAR ADB")
+                self._adb_start_button.set_colors("#15253f", "#274d7c", "#eef4ff", "#ffffff")
+                self._adb_start_button.setGraphicsEffect(self._make_adb_glow("#4bb1ff", 16))
+        if hasattr(self, '_adb_connect_button'):
+            if self._adb_connected:
+                self._adb_connect_button.setText("🔗  CONECTADO")
+                self._adb_connect_button.set_colors("#143b2a", "#1e6f49", "#ddfff1", "#ffffff")
+                self._adb_connect_button.setGraphicsEffect(self._make_adb_glow("#2fe08a", 20))
+            else:
+                self._adb_connect_button.setText("🔗  CONECTAR")
+                self._adb_connect_button.set_colors("#3a0f18", "#a7142b", "#fff0f2", "#ffffff")
+                self._adb_connect_button.setGraphicsEffect(self._make_adb_glow("#ff4a68", 16))
+
+    def _tick_adb_busy_animation(self):
+        if not self._adb_busy:
+            return
+
+        self._adb_busy_phase = (self._adb_busy_phase + 1) % 4
+        dots = '.' * (self._adb_busy_phase + 1)
+        desc = (self._adb_busy_desc or '').lower()
+
+        if hasattr(self, '_adb_start_button'):
+            if 'iniciar' in desc:
+                self._adb_start_button.setText(f"⚙️  INICIANDO{dots}")
+                pulse_bg = "#2d5d92" if self._adb_busy_phase % 2 == 0 else "#18324f"
+                self._adb_start_button.set_colors(pulse_bg, "#3c79bc", "#f4f9ff", "#ffffff")
+                self._adb_start_button.setGraphicsEffect(self._make_adb_glow("#4bb1ff", 18 + self._adb_busy_phase * 2))
+        if hasattr(self, '_adb_connect_button'):
+            if 'conectar' in desc:
+                self._adb_connect_button.setText(f"🔗  CONECTANDO{dots}")
+                pulse_bg = "#ab152d" if self._adb_busy_phase % 2 == 0 else "#67111d"
+                self._adb_connect_button.set_colors(pulse_bg, "#e61e41", "#fff2f4", "#ffffff")
+                self._adb_connect_button.setGraphicsEffect(self._make_adb_glow("#ff4a68", 18 + self._adb_busy_phase * 2))
+
+    def _on_adb_start_pressed(self):
+        if getattr(self, '_adb_busy', False):
+            return
+        self._adb_pending_action = 'iniciar'
+        if hasattr(self, '_adb_start_button'):
+            self._adb_start_button.setText("⚙️  INICIANDO...")
+            self._adb_start_button.set_colors("#2d5d92", "#3c79bc", "#f4f9ff", "#ffffff")
+            self._adb_start_button.setGraphicsEffect(self._make_adb_glow("#4bb1ff", 18))
+
+    def _on_adb_connect_pressed(self):
+        if getattr(self, '_adb_busy', False):
+            return
+        self._adb_pending_action = 'conectar'
+        if hasattr(self, '_adb_connect_button'):
+            self._adb_connect_button.setText("🔗  CONECTANDO...")
+            self._adb_connect_button.set_colors("#ab152d", "#e61e41", "#fff2f4", "#ffffff")
+            self._adb_connect_button.setGraphicsEffect(self._make_adb_glow("#ff4a68", 18))
+
+    def _set_adb_controls_busy(self, busy: bool, description: str = ""):
+        start_button = getattr(self, '_adb_start_button', None)
+        connect_button = getattr(self, '_adb_connect_button', None)
+
+        if start_button is not None:
+            start_button.setEnabled(not busy)
+            if not busy:
+                start_button.setGraphicsEffect(self._make_adb_glow("#4bb1ff", 16))
+        if connect_button is not None:
+            connect_button.setEnabled(not busy)
+            if not busy:
+                connect_button.setGraphicsEffect(self._make_adb_glow("#ff4a68", 16))
+
+    def _make_adb_glow(self, color_hex: str, blur_radius: int = 16):
+        glow = QGraphicsDropShadowEffect(self)
+        glow.setBlurRadius(max(0, int(blur_radius)))
+        glow.setOffset(0, 0)
+        glow.setColor(QColor(color_hex))
+        return glow
+
+    def _start_adb_server(self):
+        self._adb_connected = False
+        self._run_adb_commands(['adb.exe kill-server', 'adb.exe start-server'], 'Iniciar ADB')
+
+    def _connect_adb_emulator(self):
+        self._run_adb_commands(['adb.exe connect 127.0.0.1:5555'], 'Conectar ao emulador')
+
+    def _build_page_adb(self):
+        page = QWidget()
+        page.setStyleSheet(f"background-color: {BG2};")
+
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setStyleSheet(f"""
+            QScrollArea {{ background-color: {BG2}; border: none; }}
+            QScrollBar:vertical {{ background: {BG}; width: 12px; border-radius: 6px; }}
+            QScrollBar::handle:vertical {{ background: {GRAY2}; border-radius: 6px; min-height: 30px; }}
+            QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {{ height: 0px; }}
+        """)
+
+        content = QWidget()
+        content.setStyleSheet(f"background-color: {BG2};")
+        layout = QVBoxLayout(content)
+        layout.setContentsMargins(20, 20, 20, 20)
+        layout.setSpacing(12)
+
+        guide_text = "Veja o guia rápido abaixo para usar o ADB corretamente."
+
+        title_card = CardWidget(RED, "#0b0b0d")
+        tl = title_card.content_layout()
+        tl.setSpacing(8)
+
+        title_row = QWidget()
+        title_row.setStyleSheet("background: transparent;")
+        title_layout = QHBoxLayout(title_row)
+        title_layout.setContentsMargins(0, 0, 0, 0)
+        title_layout.setSpacing(0)
+
+        title = QLabel("🤖 ADB DO EMULADOR")
+        title.setFont(QFont("Segoe UI Semibold", 20))
+        title.setStyleSheet(f"color: {RED}; background: transparent;")
+        title_layout.addWidget(title)
+        title_layout.addWidget(HelpBadge("?", guide_text))
+        title_layout.addStretch(1)
+        tl.addWidget(title_row)
+
+        subtitle = QLabel("Conexão oculta com ADB para emuladores como MSI App Player, BlueStacks e Android local.")
+        subtitle.setFont(QFont("Consolas", 10))
+        subtitle.setStyleSheet(f"color: {WHITE2}; background: transparent;")
+        subtitle.setWordWrap(True)
+        tl.addWidget(subtitle)
+
+        self._adb_status_label = QLabel("ADB não iniciado")
+        self._adb_status_label.setFont(QFont("Consolas", 11, QFont.Weight.Bold))
+        self._adb_status_label.setStyleSheet(f"color: {YELLOW}; background: transparent;")
+        tl.addWidget(self._adb_status_label)
+
+        layout.addWidget(title_card)
+
+        guide_card = CardWidget(YELLOW, "#0d0d12")
+        gl = guide_card.content_layout()
+        gl.setSpacing(8)
+        gl.setContentsMargins(16, 14, 16, 14)
+
+        guide_title = QLabel("GUIA RÁPIDO")
+        guide_title.setFont(QFont("Consolas", 12, QFont.Weight.Bold))
+        guide_title.setStyleSheet(f"color: {YELLOW}; background: transparent;")
+        gl.addWidget(guide_title)
+
+        guide_body = QLabel(
+            "Use a instância primária do emulador ou, de preferência, deixe apenas uma instância aberta. "
+            "Com múltiplas instâncias, ou usando uma instância secundária, a conexão pode falhar e os comandos podem não responder."
+        )
+        guide_body.setFont(QFont("Segoe UI", 11))
+        guide_body.setStyleSheet(f"color: {WHITE2}; background: transparent;")
+        guide_body.setWordWrap(True)
+        gl.addWidget(guide_body)
+
+        divider = QFrame()
+        divider.setFrameShape(QFrame.Shape.HLine)
+        divider.setFrameShadow(QFrame.Shadow.Plain)
+        divider.setStyleSheet(f"background: {GRAY}; max-height: 1px;")
+        gl.addWidget(divider)
+
+        steps_header = QLabel("Passo a passo")
+        steps_header.setFont(QFont("Consolas", 10, QFont.Weight.Bold))
+        steps_header.setStyleSheet(f"color: {YELLOW}; background: transparent;")
+        gl.addWidget(steps_header)
+
+        steps_text = QLabel(
+            "1. Ative o Android Debug Bridge em Configurações > Avançado.\n"
+            "2. Reinicie o emulador após ativar o recurso.\n"
+            "3. Abra o jogo no emulador antes de conectar.\n"
+            "4. Clique em Iniciar ADB e depois em Conectar.\n"
+            "5. Quando a conexão for confirmada, as ações via ADB ficam liberadas nesta aba."
+        )
+        steps_text.setFont(QFont("Segoe UI", 10))
+        steps_text.setStyleSheet(f"color: {WHITE}; background: transparent;")
+        steps_text.setWordWrap(True)
+        gl.addWidget(steps_text)
+
+        layout.addWidget(guide_card)
+
+        action_card = CardWidget(RED, "#0b0b0d")
+        al = action_card.content_layout()
+        al.setSpacing(10)
+        al.setContentsMargins(16, 14, 16, 14)
+
+        action_title = QLabel("CONTROLE ADB")
+        action_title.setFont(QFont("Consolas", 12, QFont.Weight.Bold))
+        action_title.setStyleSheet(f"color: {RED}; background: transparent;")
+        al.addWidget(action_title)
+
+        action_row = QWidget()
+        action_row.setStyleSheet("background: transparent;")
+        action_layout = QHBoxLayout(action_row)
+        action_layout.setContentsMargins(0, 0, 0, 0)
+        action_layout.setSpacing(12)
+
+        self._adb_start_button = HoverButton("⚙️  INICIAR ADB")
+        self._adb_start_button.setMinimumHeight(48)
+        self._adb_start_button.setFont(QFont("Consolas", 12, QFont.Weight.Bold))
+        self._adb_start_button.set_colors("#15253f", "#274d7c", "#eef4ff", "#ffffff")
+        self._adb_start_button.setGraphicsEffect(self._make_adb_glow("#4bb1ff", 16))
+        self._adb_start_button.pressed.connect(self._on_adb_start_pressed)
+        self._adb_start_button.clicked.connect(self._start_adb_server)
+        action_layout.addWidget(self._adb_start_button)
+
+        self._adb_connect_button = HoverButton("🔗  CONECTAR")
+        self._adb_connect_button.setMinimumHeight(48)
+        self._adb_connect_button.setFont(QFont("Consolas", 12, QFont.Weight.Bold))
+        self._adb_connect_button.set_colors("#3a0f18", "#a7142b", "#fff0f2", "#ffffff")
+        self._adb_connect_button.setGraphicsEffect(self._make_adb_glow("#ff4a68", 16))
+        self._adb_connect_button.setEnabled(False)
+        self._adb_connect_button.pressed.connect(self._on_adb_connect_pressed)
+        self._adb_connect_button.clicked.connect(self._connect_adb_emulator)
+        action_layout.addWidget(self._adb_connect_button)
+
+        action_layout.addStretch(1)
+        al.addWidget(action_row)
+
+        adb_hint = QLabel("Os comandos rodam em segundo plano, sem abrir janela de console para o usuário.")
+        adb_hint.setFont(QFont("Segoe UI", 10))
+        adb_hint.setStyleSheet(f"color: {WHITE2}; background: transparent;")
+        adb_hint.setWordWrap(True)
+        al.addWidget(adb_hint)
+
+        layout.addWidget(action_card)
+
+        next_step = QLabel(
+            "Próximo passo: adicionar as funções que vão agir diretamente no emulador via ADB, usando a conexão iniciada acima."
+        )
+        next_step.setFont(QFont("Segoe UI", 10))
+        next_step.setStyleSheet(f"color: {WHITE2}; background: transparent;")
+        next_step.setWordWrap(True)
+        layout.addWidget(next_step)
+        layout.addStretch(1)
+
+        scroll.setWidget(content)
+        page_layout = QVBoxLayout(page)
+        page_layout.setContentsMargins(0, 0, 0, 0)
+        page_layout.addWidget(scroll)
+        self._pages.addWidget(page)
 
     def _build_page_optimize(self):
         page = QWidget()
@@ -4401,12 +4956,48 @@ class ApexOptimizerWindow(QMainWindow):
              '⚠ RISCO DE SEGURANÇA ELEVADO'),
         ]
 
+        category_help = {
+            "SISTEMA E LIMPEZA": (
+                "Remove apps opcionais, prepara a base do plano APPEX, faz limpeza de arquivos temporários e"
+                " desativa componentes legados ou opcionais que o usuário normalmente não precisa para jogar."
+            ),
+            "SERVIÇOS E INICIALIZAÇÃO": (
+                "Desliga serviços e tarefas que rodam em segundo plano, reduzindo uso de CPU, disco, rede e"
+                " tempo de boot do Windows."
+            ),
+            "LATÊNCIA E INPUT": (
+                "Aplica ajustes de resposta do mouse/teclado, timer do Windows, TCP e escalonamento do kernel"
+                " para diminuir atraso de input e melhorar frametime."
+            ),
+            "REDE E NÍVEL DE INTERFACE": (
+                "Ajusta rede e a placa de rede para reduzir latência, evitar economia agressiva de energia e"
+                " manter a interface mais responsiva em jogos."
+            ),
+            "GPU, EXIBIÇÃO E ESTABILIDADE": (
+                "Prioriza a GPU e o agendamento gráfico, ajusta Hardware GPU Scheduling (HAGS), corrige"
+                " Multiplane Overlay (MPO) e reduz efeitos visuais para buscar mais FPS e menos stutter."
+            ),
+            "⚠ MÓDULOS AVANÇADOS (RISCO)": (
+                "Opções agressivas que podem desativar atualizações, Defender, isolamento de núcleo ou recursos"
+                " de impressão. Use só se você souber o impacto em segurança e suporte."
+            ),
+        }
+
         self._opt_checkboxes = {}
         def add_module_category(title_text, modules, title_color):
+            title_row = QWidget()
+            title_row.setStyleSheet("background: transparent;")
+            title_layout = QHBoxLayout(title_row)
+            title_layout.setContentsMargins(0, 0, 0, 0)
+            title_layout.setSpacing(0)
+
             cat_title = QLabel(title_text)
             cat_title.setFont(QFont("Consolas", 12, QFont.Weight.Bold))
             cat_title.setStyleSheet(f"color: {title_color}; background: transparent;")
-            layout.addWidget(cat_title)
+            title_layout.addWidget(cat_title)
+            title_layout.addWidget(HelpBadge("?", category_help.get(title_text, "")))
+            title_layout.addStretch(1)
+            layout.addWidget(title_row)
 
             cat_grid = QWidget()
             cat_grid.setStyleSheet("background: transparent;")
@@ -4429,10 +5020,19 @@ class ApexOptimizerWindow(QMainWindow):
             add_module_category(category_title, modules, category_color)
 
         # Danger modules section
+        danger_title_row = QWidget()
+        danger_title_row.setStyleSheet("background: transparent;")
+        danger_title_layout = QHBoxLayout(danger_title_row)
+        danger_title_layout.setContentsMargins(0, 0, 0, 0)
+        danger_title_layout.setSpacing(0)
+
         danger_title = QLabel("⚠ MÓDULOS AVANÇADOS (RISCO)")
         danger_title.setFont(QFont("Consolas", 12, QFont.Weight.Bold))
         danger_title.setStyleSheet(f"color: {YELLOW}; background: transparent;")
-        layout.addWidget(danger_title)
+        danger_title_layout.addWidget(danger_title)
+        danger_title_layout.addWidget(HelpBadge("?", category_help["⚠ MÓDULOS AVANÇADOS (RISCO)"]))
+        danger_title_layout.addStretch(1)
+        layout.addWidget(danger_title_row)
 
         danger_grid = QWidget()
         danger_grid.setStyleSheet("background: transparent;")
@@ -4815,6 +5415,7 @@ class ApexOptimizerWindow(QMainWindow):
             category = str(rec.get('category', ''))
             action = str(rec.get('action', ''))
             detail = str(rec.get('detail', ''))
+            why = str(rec.get('why', ''))
             color = priority_colors.get(priority, WHITE2)
 
             card = CardWidget(color, "#0e0f14")
@@ -4861,6 +5462,13 @@ class ApexOptimizerWindow(QMainWindow):
                 detail_label.setStyleSheet(f"color: {WHITE2}; background: transparent;")
                 detail_label.setWordWrap(True)
                 cl.addWidget(detail_label)
+
+            if why:
+                why_label = QLabel(f"Por que ajuda: {why}")
+                why_label.setFont(QFont("Segoe UI", 9))
+                why_label.setStyleSheet(f"color: {GRAY2}; background: transparent;")
+                why_label.setWordWrap(True)
+                cl.addWidget(why_label)
 
             self._ai_recs_list_layout.addWidget(card)
 

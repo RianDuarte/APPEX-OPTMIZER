@@ -41,7 +41,7 @@ from PySide6.QtWidgets import (
     QGridLayout, QLabel, QPushButton, QFrame, QScrollArea,
     QTextEdit, QCheckBox, QTabBar, QStackedWidget, QSizePolicy,
     QDialog, QSpacerItem, QGraphicsDropShadowEffect, QGraphicsOpacityEffect, QToolTip,
-    QLayout,
+    QLayout, QMessageBox,
     QProgressBar, QSplitter
 )
 from PySide6.QtCore import (
@@ -2565,6 +2565,14 @@ class ADBCommandWorker(QThread):
 
             adb_exe = self._adb_exe or 'adb.exe'
 
+            warnings = []
+            # mensagens de erro conhecidas que podem ser ignoradas sem abortar toda a sequência
+            ignorable_errors = [
+                'Failed to set FIXED_PERFORMANCE mode',
+                'setprop: not allowed',
+                'not allowed',
+            ]
+
             for raw_command in self._commands:
                 command_parts = [part for part in str(raw_command).split() if part]
                 if not command_parts:
@@ -2580,10 +2588,22 @@ class ADBCommandWorker(QThread):
                 )
 
                 if result.returncode != 0:
-                    self.finished_signal.emit(False, self._description, 'Falha ao executar o ADB.')
+                    # Prefer stderr for diagnostics, fall back to stdout, but keep message short
+                    err = (result.stderr or '').strip() or (result.stdout or '').strip() or f"exit code {result.returncode}"
+                    short_err = err.splitlines()[0] if isinstance(err, str) else str(err)
+                    # If the error message matches a known ignorable pattern, record a warning and continue
+                    lowered = short_err.lower() if isinstance(short_err, str) else ''
+                    if any(ign.lower() in lowered for ign in ignorable_errors):
+                        warnings.append(short_err)
+                        continue
+                    # Otherwise abort and report failure
+                    self.finished_signal.emit(False, self._description, short_err)
                     return
-
-            self.finished_signal.emit(True, self._description, '')
+            # All commands processed; if there were warnings, return success with concatenated warnings
+            if warnings:
+                self.finished_signal.emit(True, self._description, '; '.join(warnings))
+            else:
+                self.finished_signal.emit(True, self._description, '')
         except Exception as e:
             self.finished_signal.emit(False, self._description, str(e))
 
@@ -4715,6 +4735,24 @@ class ApexOptimizerWindow(QMainWindow):
         notice_label.show()
 
     def _run_adb_commands(self, commands: list, description: str):
+        desc = str(description or '').lower()
+        is_apply_action = 'aplicar otimiza' in desc
+        is_revert_action = 'reverter otimiza' in desc
+
+        def _restore_adb_action_buttons():
+            if hasattr(self, '_adb_apply_aim_button'):
+                try:
+                    self._adb_apply_aim_button.setEnabled(True)
+                    self._adb_apply_aim_button.setText("🎯  APLICAR ADB")
+                except Exception:
+                    pass
+            if hasattr(self, '_adb_revert_aim_button'):
+                try:
+                    self._adb_revert_aim_button.setEnabled(True)
+                    self._adb_revert_aim_button.setText("↩️  REVERTER ADB")
+                except Exception:
+                    pass
+
         adb_dir = self._get_adb_dir()
         adb_exe = self._get_adb_exe()
         if not adb_exe:
@@ -4723,6 +4761,7 @@ class ApexOptimizerWindow(QMainWindow):
             self._set_status("ADB não encontrado", RED2)
             self._log_widget.append_log("[ADB] Nenhum executável de ADB foi encontrado.", "error")
             self._update_adb_emulator_notice()
+            _restore_adb_action_buttons()
             return
 
         adb_dir = os.path.dirname(adb_exe)
@@ -4733,17 +4772,36 @@ class ApexOptimizerWindow(QMainWindow):
             self._set_status("Pasta assets/adb não encontrada", RED2)
             self._log_widget.append_log("[ADB] Pasta assets/adb não encontrada.", "error")
             self._update_adb_emulator_notice()
+            _restore_adb_action_buttons()
             return
 
         if self._adb_worker and self._adb_worker.isRunning():
             self._adb_status_label.setText("ADB já está executando")
             self._adb_status_label.setStyleSheet(f"color: {YELLOW}; background: transparent;")
             self._log_widget.append_log("[ADB] Já existe uma operação ADB em andamento.", "info")
+            _restore_adb_action_buttons()
             return
 
         self._adb_worker = ADBCommandWorker(adb_dir, commands, description, self)
         self._adb_worker._adb_exe = adb_exe
         self._adb_worker.finished_signal.connect(self._on_adb_command_finished)
+        # Disable apply button if present to avoid duplicate runs; change label when thread actually starts
+        # Only touch the apply-optimizations button when we're actually running that action
+        try:
+            if is_apply_action and hasattr(self, '_adb_apply_aim_button'):
+                self._adb_apply_aim_button.setEnabled(False)
+                try:
+                    self._adb_worker.started.connect(lambda: self._adb_apply_aim_button.setText("🎯  APLICANDO..."))
+                except Exception:
+                    self._adb_apply_aim_button.setText("🎯  APLICANDO...")
+            if is_revert_action and hasattr(self, '_adb_revert_aim_button'):
+                self._adb_revert_aim_button.setEnabled(False)
+                try:
+                    self._adb_worker.started.connect(lambda: self._adb_revert_aim_button.setText("↩️  REVERTENDO..."))
+                except Exception:
+                    self._adb_revert_aim_button.setText("↩️  REVERTENDO...")
+        except Exception:
+            pass
         self._start_adb_busy_animation(description)
         self._set_adb_controls_busy(True, description)
         self._set_status(f"ADB: {description}...", YELLOW)
@@ -4762,7 +4820,10 @@ class ApexOptimizerWindow(QMainWindow):
         self._finish_adb_command(ok, description, output)
 
     def _finish_adb_command(self, ok: bool, description: str, output: str):
-        is_connect_action = 'conectar' in description.lower()
+        desc = str(description or '').lower()
+        is_connect_action = 'conectar' in desc
+        is_apply_action = 'aplicar otimiza' in desc
+        is_revert_action = 'reverter otimiza' in desc
         if ok:
             self._adb_started = True if 'start-server' in description.lower() or 'iniciar' in description.lower() else self._adb_started
             if is_connect_action:
@@ -4773,6 +4834,10 @@ class ApexOptimizerWindow(QMainWindow):
         if ok:
             if is_connect_action:
                 status_text = "ADB conectado com sucesso"
+            elif is_apply_action:
+                status_text = "Otimizações ADB aplicadas"
+            elif is_revert_action:
+                status_text = "Otimizações ADB revertidas"
             else:
                 status_text = "ADB iniciado com sucesso"
             self._adb_status_label.setText(status_text)
@@ -4781,14 +4846,49 @@ class ApexOptimizerWindow(QMainWindow):
             self._log_widget.append_log(f"[ADB] {description} concluído.", "ok")
             if 'iniciar' in description.lower() and hasattr(self, '_adb_connect_button'):
                 self._adb_connect_button.setEnabled(True)
+            if is_apply_action and hasattr(self, '_adb_apply_aim_button'):
+                try:
+                    self._adb_apply_aim_button.setEnabled(True)
+                    self._adb_apply_aim_button.setText("🎯  APLICAR ADB")
+                except Exception:
+                    pass
+            if is_revert_action and hasattr(self, '_adb_revert_aim_button'):
+                try:
+                    self._adb_revert_aim_button.setEnabled(True)
+                    self._adb_revert_aim_button.setText("↩️  REVERTER ADB")
+                except Exception:
+                    pass
         else:
-            status_text = "Falha ao conectar no ADB" if is_connect_action else "Falha ao iniciar o ADB"
+            if is_connect_action:
+                status_text = "Falha ao conectar no ADB"
+            elif is_apply_action:
+                status_text = "Falha ao aplicar otimizações ADB"
+            elif is_revert_action:
+                status_text = "Falha ao reverter otimizações ADB"
+            else:
+                status_text = "Falha ao iniciar o ADB"
             self._adb_status_label.setText(status_text)
             self._adb_status_label.setStyleSheet(f"color: {RED2}; background: transparent;")
             self._set_status(status_text, RED2)
-            self._log_widget.append_log(f"[ADB] Falha em {description}.", "error")
+            # Include a short output message if provided to help debugging (no raw command dump)
+            if output:
+                self._log_widget.append_log(f"[ADB] Falha em {description}: {output}", "error")
+            else:
+                self._log_widget.append_log(f"[ADB] Falha em {description}.", "error")
             if 'iniciar' in description.lower() and hasattr(self, '_adb_connect_button'):
                 self._adb_connect_button.setEnabled(False)
+        if is_apply_action and hasattr(self, '_adb_apply_aim_button'):
+            try:
+                self._adb_apply_aim_button.setEnabled(True)
+                self._adb_apply_aim_button.setText("🎯  APLICAR ADB")
+            except Exception:
+                pass
+        if is_revert_action and hasattr(self, '_adb_revert_aim_button'):
+            try:
+                self._adb_revert_aim_button.setEnabled(True)
+                self._adb_revert_aim_button.setText("↩️  REVERTER ADB")
+            except Exception:
+                pass
         self._update_adb_emulator_notice()
 
     def _start_adb_busy_animation(self, description: str):
@@ -4798,6 +4898,94 @@ class ApexOptimizerWindow(QMainWindow):
         self._adb_busy_phase = 0
         self._adb_busy_timer.start(180)
         self._tick_adb_busy_animation()
+
+    def _apply_adb_aim(self):
+        """Aplica um conjunto de otimizações via ADB que melhoram estabilidade/mira no emulador."""
+        # Target padrão usado no emulador (pode ser alterado pelo usuário no futuro)
+        target = '127.0.0.1:5555'
+
+        cmds = [
+            f"-s {target} shell settings put global window_animation_scale 0",
+            f"-s {target} shell settings put global transition_animation_scale 0",
+            f"-s {target} shell settings put global animator_duration_scale 0",
+            f"-s {target} shell settings put secure long_press_timeout 300",
+            f"-s {target} shell settings put secure multi_press_timeout 300",
+            f"-s {target} shell settings put secure tap_duration_threshold 80",
+            f"-s {target} shell settings put system touch_pressure_scale 1.0",
+            f"-s {target} shell settings put system touch.orientationAware 0",
+            f"-s {target} shell settings put system show_touches 0",
+            f"-s {target} shell settings put system accelerometer_rotation 0",
+            f"-s {target} shell settings put global force_gpu_rendering 1",
+            f"-s {target} shell settings put global hardware_accelerated_rendering_enabled 1",
+            f"-s {target} shell setprop debug.hwui.renderer opengl",
+            f"-s {target} shell setprop debug.hwui.disable_vsync false",
+            f"-s {target} shell setprop debug.hwui.fps_divisor 1",
+            f"-s {target} shell setprop debug.hwui.profile false",
+            f"-s {target} shell setprop debug.hwui.overdraw false",
+            f"-s {target} shell setprop debug.hwui.skia_atrace_enabled 0",
+            f"-s {target} shell setprop debug.sf.disable_backpressure 0",
+            f"-s {target} shell setprop debug.sf.enable_gl_backpressure 1",
+            f"-s {target} shell setprop debug.sf.latch_unsignaled 0",
+            f"-s {target} shell setprop debug.sf.disable_client_composition_cache 0",
+            f"-s {target} shell setprop debug.sf.predict_hwc_composition_strategy 1",
+            f"-s {target} shell setprop debug.sf.present_time_offset_from_vsync_ns 0",
+            f"-s {target} shell setprop debug.egl.swapinterval 1",
+            f"-s {target} shell settings put system min_refresh_rate 60",
+            f"-s {target} shell settings put system peak_refresh_rate 120",
+            f"-s {target} shell settings put global low_power 0",
+            f"-s {target} shell cmd power set-fixed-performance-mode-enabled true",
+        ]
+
+        self._run_adb_commands(cmds, 'Aplicar otimizações ADB (mira/estabilidade)')
+
+    def _revert_adb_aim(self):
+        """Reverte ajustes ADB para um perfil mais padrão no emulador."""
+        confirm = QMessageBox.question(
+            self,
+            "Confirmar reversão",
+            "Deseja realmente reverter as otimizações ADB para o perfil padrão?",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if confirm != QMessageBox.StandardButton.Yes:
+            self._log_widget.append_log("[ADB] Reversão cancelada pelo usuário.", "info")
+            return
+
+        target = '127.0.0.1:5555'
+
+        cmds = [
+            f"-s {target} shell settings put global window_animation_scale 1",
+            f"-s {target} shell settings put global transition_animation_scale 1",
+            f"-s {target} shell settings put global animator_duration_scale 1",
+            f"-s {target} shell settings put secure long_press_timeout 500", 
+            f"-s {target} shell settings put secure multi_press_timeout 300",
+            f"-s {target} shell settings put secure tap_duration_threshold 100",
+            f"-s {target} shell settings put system touch_pressure_scale 1.0",
+            f"-s {target} shell settings put system touch.orientationAware 1",
+            f"-s {target} shell settings put system show_touches 0",
+            f"-s {target} shell settings put system accelerometer_rotation 1",
+            f"-s {target} shell settings put global force_gpu_rendering 0",
+            f"-s {target} shell settings put global hardware_accelerated_rendering_enabled 0",
+            f"-s {target} shell setprop debug.hwui.renderer skiagl",
+            f"-s {target} shell setprop debug.hwui.disable_vsync false",
+            f"-s {target} shell setprop debug.hwui.fps_divisor 1",
+            f"-s {target} shell setprop debug.hwui.profile false",
+            f"-s {target} shell setprop debug.hwui.overdraw false",
+            f"-s {target} shell setprop debug.hwui.skia_atrace_enabled 0",
+            f"-s {target} shell setprop debug.sf.disable_backpressure 0",
+            f"-s {target} shell setprop debug.sf.enable_gl_backpressure 1",
+            f"-s {target} shell setprop debug.sf.latch_unsignaled 0",
+            f"-s {target} shell setprop debug.sf.disable_client_composition_cache 0",
+            f"-s {target} shell setprop debug.sf.predict_hwc_composition_strategy 0",
+            f"-s {target} shell setprop debug.sf.present_time_offset_from_vsync_ns 0",
+            f"-s {target} shell setprop debug.egl.swapinterval 1",
+            f"-s {target} shell settings delete system min_refresh_rate",
+            f"-s {target} shell settings delete system peak_refresh_rate",
+            f"-s {target} shell settings put global low_power 0",
+            f"-s {target} shell cmd power set-fixed-performance-mode-enabled false",
+        ]
+
+        self._run_adb_commands(cmds, 'Reverter otimizações ADB (padrão)')
 
     def _stop_adb_busy_animation(self):
         was_started = self._adb_started
@@ -5044,13 +5232,50 @@ class ApexOptimizerWindow(QMainWindow):
 
         layout.addWidget(action_card)
 
-        next_step = QLabel(
-            "Próximo passo: adicionar as funções que vão agir diretamente no emulador via ADB, usando a conexão iniciada acima."
+        # Bloco inferior com ações ADB avançadas (aplicar/reverter)
+        actions_bottom_card = CardWidget(RED, "#0b0b0d")
+        abl = actions_bottom_card.content_layout()
+        abl.setSpacing(10)
+        abl.setContentsMargins(16, 14, 16, 14)
+
+        actions_title = QLabel("Opções ADB")
+        actions_title.setFont(QFont("Consolas", 11, QFont.Weight.Bold))
+        actions_title.setStyleSheet(f"color: {RED}; background: transparent;")
+        abl.addWidget(actions_title)
+
+        actions_row = QWidget()
+        actions_row.setStyleSheet("background: transparent;")
+        actions_layout = QHBoxLayout(actions_row)
+        actions_layout.setContentsMargins(0, 0, 0, 0)
+        actions_layout.setSpacing(10)
+
+        self._adb_apply_aim_button = HoverButton("🎯  APLICAR ADB")
+        self._adb_apply_aim_button.setMinimumHeight(48)
+        self._adb_apply_aim_button.setFont(QFont("Consolas", 11, QFont.Weight.Bold))
+        self._adb_apply_aim_button.set_colors("#15253f", "#274d7c", "#eef4ff", "#ffffff")
+        self._adb_apply_aim_button.setGraphicsEffect(self._make_adb_glow("#4bb1ff", 16))
+
+        adb_action_btn_width = max(
+            self._adb_start_button.sizeHint().width(),
+            self._adb_connect_button.sizeHint().width(),
         )
-        next_step.setFont(QFont("Segoe UI", 10))
-        next_step.setStyleSheet(f"color: {WHITE2}; background: transparent;")
-        next_step.setWordWrap(True)
-        layout.addWidget(next_step)
+        self._adb_apply_aim_button.setFixedWidth(adb_action_btn_width)
+        self._adb_apply_aim_button.clicked.connect(self._apply_adb_aim)
+        actions_layout.addWidget(self._adb_apply_aim_button)
+
+        self._adb_revert_aim_button = HoverButton("↩️  REVERTER ADB")
+        self._adb_revert_aim_button.setMinimumHeight(48)
+        self._adb_revert_aim_button.setFont(QFont("Consolas", 11, QFont.Weight.Bold))
+        self._adb_revert_aim_button.set_colors("#3a0f18", "#a7142b", "#fff0f2", "#ffffff")
+        self._adb_revert_aim_button.setGraphicsEffect(self._make_adb_glow("#ff4a68", 16))
+        self._adb_revert_aim_button.setFixedWidth(adb_action_btn_width)
+        self._adb_revert_aim_button.clicked.connect(self._revert_adb_aim)
+        actions_layout.addWidget(self._adb_revert_aim_button)
+
+        actions_layout.addStretch(1)
+        abl.addWidget(actions_row)
+
+        layout.addWidget(actions_bottom_card)
         layout.addStretch(1)
 
         scroll.setWidget(content)
@@ -6596,7 +6821,7 @@ class ApexOptimizerWindow(QMainWindow):
 
                 drop_pct = max(0.0, before_pct - after_pct)
 
-                return freed, before_pct, after_pct, drop_pct, trimmed, checked, final_snapshot
+                return freed, before_pct, after_pct, drop_pct, trimmed, checked, best_snapshot
             except Exception as e:
                 return -1, str(e), 0, 0, 0, 0, None
 

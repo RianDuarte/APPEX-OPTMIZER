@@ -2134,8 +2134,17 @@ class LogTextWidget(QTextEdit):
             'sep': '#555566',
         }
         color = colors.get(level, WHITE2)
+        sb = self.verticalScrollBar()
+        try:
+            at_bottom = sb.value() >= (sb.maximum() - 8)
+        except Exception:
+            at_bottom = True
         self.append(f'<span style="color:{color};">{text}</span>')
-        self.verticalScrollBar().setValue(self.verticalScrollBar().maximum())
+        if at_bottom:
+            try:
+                sb.setValue(sb.maximum())
+            except Exception:
+                pass
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -3832,55 +3841,60 @@ class ApexOptimizerWindow(QMainWindow):
         image = pixmap.toImage().convertToFormat(QImage.Format.Format_ARGB32)
         width = image.width()
         height = image.height()
-        visited = [False] * (width * height)
-        queue = []
 
-        def _enqueue(x, y):
-            if x < 0 or y < 0 or x >= width or y >= height:
-                return
-            idx = y * width + x
-            if visited[idx]:
-                return
-            pixel = image.pixelColor(x, y)
-            if pixel.red() > 18 or pixel.green() > 18 or pixel.blue() > 18:
-                return
-            visited[idx] = True
-            queue.append((x, y))
+        # Determine approximate background color from four corners
+        def corner_color(x, y):
+            try:
+                return image.pixelColor(x, y)
+            except Exception:
+                return QColor(0, 0, 0)
 
-        for x in range(width):
-            _enqueue(x, 0)
-            _enqueue(x, height - 1)
-        for y in range(height):
-            _enqueue(0, y)
-            _enqueue(width - 1, y)
+        corners = [
+            corner_color(0, 0),
+            corner_color(max(0, width - 1), 0),
+            corner_color(0, max(0, height - 1)),
+            corner_color(max(0, width - 1), max(0, height - 1)),
+        ]
+        avg_r = sum(c.red() for c in corners) // len(corners)
+        avg_g = sum(c.green() for c in corners) // len(corners)
+        avg_b = sum(c.blue() for c in corners) // len(corners)
+        bg_color = (avg_r, avg_g, avg_b)
 
-        head = 0
-        while head < len(queue):
-            x, y = queue[head]
-            head += 1
-            pixel = image.pixelColor(x, y)
-            pixel.setAlpha(0)
-            image.setPixelColor(x, y, pixel)
-            _enqueue(x + 1, y)
-            _enqueue(x - 1, y)
-            _enqueue(x, y + 1)
-            _enqueue(x, y - 1)
+        # tolerance for color distance (0-441). Increase if backgrounds vary more.
+        tol = 60
 
-        bounds = image.rect()
+        def color_dist(c, ref):
+            return ((c.red() - ref[0]) ** 2 + (c.green() - ref[1]) ** 2 + (c.blue() - ref[2]) ** 2) ** 0.5
+
+        # Make pixels close to bg_color transparent
         min_x = width
         min_y = height
         max_x = -1
         max_y = -1
         for y in range(height):
             for x in range(width):
-                if image.pixelColor(x, y).alpha() > 0:
+                pc = image.pixelColor(x, y)
+                if pc.alpha() == 0:
+                    continue
+                if color_dist(pc, bg_color) <= tol:
+                    pc.setAlpha(0)
+                    image.setPixelColor(x, y, pc)
+                else:
                     min_x = min(min_x, x)
                     min_y = min(min_y, y)
                     max_x = max(max_x, x)
                     max_y = max(max_y, y)
-        if max_x >= min_x and max_y >= min_y:
-            bounds = QRect(min_x, min_y, max_x - min_x + 1, max_y - min_y + 1)
 
+        if max_x < min_x or max_y < min_y:
+            # nothing left visible; fallback to original pixmap scaled
+            return pixmap.scaled(
+                target_width,
+                target_height,
+                Qt.AspectRatioMode.KeepAspectRatio,
+                Qt.TransformationMode.SmoothTransformation,
+            )
+
+        bounds = QRect(min_x, min_y, max_x - min_x + 1, max_y - min_y + 1)
         cleaned = QPixmap.fromImage(image.copy(bounds))
         return cleaned.scaled(
             target_width,
@@ -3950,9 +3964,18 @@ class ApexOptimizerWindow(QMainWindow):
         layout.setContentsMargins(16, 0, 0, 0)
         layout.setSpacing(0)
 
-        # Logo
-        logo_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'assets', 'apex_optimize_logo_transparent.png')
-        if os.path.isfile(logo_path):
+        # Logo - prefer the 'logo_opções.png' asset (transparent) if present
+        possible = [
+            os.path.join(os.path.dirname(os.path.abspath(__file__)), 'assets', 'apex_optimize_logo_transparent.png'),
+            os.path.join(os.path.dirname(os.path.abspath(__file__)), 'assets', 'apex_optimize_logo.png'),
+            os.path.join(os.path.dirname(os.path.abspath(__file__)), 'assets', 'logo_opções.png'),
+        ]
+        logo_path = None
+        for p in possible:
+            if os.path.isfile(p):
+                logo_path = p
+                break
+        if logo_path:
             logo_label = QLabel()
             scaled = self._load_transparent_logo_pixmap(logo_path, 60, 60)
             if not scaled.isNull():
@@ -5973,8 +5996,8 @@ class ApexOptimizerWindow(QMainWindow):
             "Ex: 0",
             QIntValidator(-7, 7, self),
             "✅  APLICAR",
-            "#3a0f18",
-            "#a7142b",
+            "#15253f",
+            "#274d7c",
             self._apply_adb_sensitivity_perto,
         )
         sl.addWidget(perto_section)
@@ -8750,6 +8773,8 @@ def _find_app_logo():
         'apex_optimize_logo.ico',
         'assets/apex_optimize_logo_transparent.png',
         'apex_optimize_logo.png',
+        'assets/logo_opções.png',
+        'logo_opções.png',
         'assets/apex_optimize_logo_transparent.png',
     ]
 

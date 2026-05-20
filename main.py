@@ -21,11 +21,12 @@ import platform
 import ctypes
 import threading
 import subprocess
+from decimal import Decimal, InvalidOperation
 import webbrowser
 import urllib.request
 import urllib.error
 import atexit
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Optional, Dict, List, Any, Callable
 
 # ─── Local Imports ────────────────────────────────────────────────────────────
@@ -3749,13 +3750,13 @@ class ApexOptimizerWindow(QMainWindow):
 
         # Inicia live monitoring cedo para o clock aparecer
         # mesmo antes do scan (sem mudar a UX dos cards).
-        QTimer.singleShot(50, self._start_live_monitoring)
+        QTimer.singleShot(1200, self._start_live_monitoring)
 
         # Iniciar scan
-        QTimer.singleShot(200, self._start_scan)
+        QTimer.singleShot(1600, self._start_scan)
 
     def _set_icon(self):
-        logo_path = self._find_logo_path()
+        logo_path = _find_app_logo()
         if logo_path and os.path.isfile(logo_path):
             self.setWindowIcon(QIcon(logo_path))
 
@@ -3772,19 +3773,18 @@ class ApexOptimizerWindow(QMainWindow):
     def _find_logo_path(self):
         app_base = os.path.dirname(os.path.abspath(sys.argv[0]))
         local_base = os.path.dirname(os.path.abspath(__file__))
+        bundle_base = getattr(sys, '_MEIPASS', None)
         candidates = [
-            'assets/logo_opções.png',
-            'logo_opções.png',
             'apex_optimize_logo_transparent.png',
             'assets/apex_optimize_logo_transparent.png',
             'apex_optimize_logo.png',
             'assets/apex_optimize_logo.png',
-            'appex_logo.png',
-            'assets/appex_logo.png',
-            'logo.png',
-            'assets/logo.png',
         ]
-        for root_path in [app_base, local_base]:
+        roots = [app_base, local_base]
+        if bundle_base:
+            roots.append(bundle_base)
+
+        for root_path in roots:
             for rel in candidates:
                 p = os.path.join(root_path, rel)
                 if os.path.isfile(p):
@@ -4764,8 +4764,32 @@ class ApexOptimizerWindow(QMainWindow):
         for candidate in candidates:
             if candidate and os.path.isfile(candidate):
                 return candidate
-
         return ""
+
+    def _get_adb_target(self):
+        """Return the first connected adb device serial (or None)."""
+        adb_exe = self._get_adb_exe()
+        if not adb_exe:
+            return None
+        try:
+            r = subprocess.run([adb_exe, 'devices'], capture_output=True, text=True, timeout=3)
+            out = (r.stdout or '').splitlines()
+            devices = []
+            for line in out:
+                line = line.strip()
+                if not line or line.lower().startswith('list of devices'):
+                    continue
+                parts = line.split()
+                if len(parts) >= 2 and parts[1].lower() == 'device':
+                    devices.append(parts[0])
+            # Prefer explicit emulator loopback target if present
+            if '127.0.0.1:5555' in devices:
+                return '127.0.0.1:5555'
+            if devices:
+                return devices[0]
+        except Exception:
+            return None
+        return None
 
     def _is_emulator_running(self) -> bool:
         targets = {
@@ -4807,6 +4831,7 @@ class ApexOptimizerWindow(QMainWindow):
         desc = str(description or '').lower()
         is_apply_action = 'aplicar otimiza' in desc
         is_revert_action = 'reverter otimiza' in desc
+        is_connect_action = 'conectar' in desc or 'iniciar adb' in desc
 
         def _restore_adb_action_buttons():
             if hasattr(self, '_adb_apply_aim_button'):
@@ -4850,6 +4875,9 @@ class ApexOptimizerWindow(QMainWindow):
             self._log_widget.append_log("[ADB] Já existe uma operação ADB em andamento.", "info")
             _restore_adb_action_buttons()
             return
+
+        if not is_connect_action:
+            commands = ['connect 127.0.0.1:5555'] + list(commands or [])
 
         self._adb_worker = ADBCommandWorker(adb_dir, commands, description, self)
         self._adb_worker._adb_exe = adb_exe
@@ -4946,7 +4974,8 @@ class ApexOptimizerWindow(QMainWindow):
             self._adb_status_label.setText(status_text)
             self._adb_status_label.setStyleSheet(f"color: {GREEN}; background: transparent;")
             self._set_status(status_text, GREEN)
-            self._log_widget.append_log(f"[ADB] {description} concluído.", "ok")
+            if not ('sensibilidade' in desc or 'touch.size.scale' in desc or 'pointer_speed' in desc):
+                self._log_widget.append_log(f"[ADB] {description} concluído.", "ok")
             if 'iniciar' in description.lower() and hasattr(self, '_adb_connect_button'):
                 self._adb_connect_button.setEnabled(True)
             # If apply finished successfully, mark applied and update buttons
@@ -4979,11 +5008,31 @@ class ApexOptimizerWindow(QMainWindow):
                 try:
                     self._refresh_adb_sensitivity_values()
                     if 'longe' in desc and getattr(self, '_adb_sens_longe_input', None):
-                        self._adb_sens_longe_input.clear()
-                        self._adb_sens_longe_input.setFocus()
+                        expected_value = getattr(self, '_adb_sens_longe_pending_value', '')
+                        verified, actual_value = self._verify_adb_sensitivity_value('longe', expected_value)
+                        if verified:
+                            self._adb_sens_longe_input.clear()
+                            self._adb_sens_longe_input.setFocus()
+                            self._log_widget.append_log(f"[ADB] {description} concluído.", "ok")
+                        else:
+                            status_text = f"Falha ao aplicar ajuste de sensibilidade longe (atual: {actual_value or 'sem leitura'})"
+                            self._adb_status_label.setText(status_text)
+                            self._adb_status_label.setStyleSheet(f"color: {RED2}; background: transparent;")
+                            self._set_status(status_text, RED2)
+                            self._log_widget.append_log(f"[ADB] {description} falhou: valor esperado {expected_value} mas o ADB retornou {actual_value or 'sem leitura'}.", "error")
                     elif 'perto' in desc and getattr(self, '_adb_sens_perto_input', None):
-                        self._adb_sens_perto_input.clear()
-                        self._adb_sens_perto_input.setFocus()
+                        expected_value = getattr(self, '_adb_sens_perto_pending_value', '')
+                        verified, actual_value = self._verify_adb_sensitivity_value('perto', expected_value)
+                        if verified:
+                            self._adb_sens_perto_input.clear()
+                            self._adb_sens_perto_input.setFocus()
+                            self._log_widget.append_log(f"[ADB] {description} concluído.", "ok")
+                        else:
+                            status_text = f"Falha ao aplicar ajuste de sensibilidade perto (atual: {actual_value or 'sem leitura'})"
+                            self._adb_status_label.setText(status_text)
+                            self._adb_status_label.setStyleSheet(f"color: {RED2}; background: transparent;")
+                            self._set_status(status_text, RED2)
+                            self._log_widget.append_log(f"[ADB] {description} falhou: valor esperado {expected_value} mas o ADB retornou {actual_value or 'sem leitura'}.", "error")
                 except Exception:
                     pass
         else:
@@ -5080,7 +5129,7 @@ class ApexOptimizerWindow(QMainWindow):
                 'debug.egl.swapinterval'
             ]
 
-            results = {'timestamp': datetime.utcnow().isoformat() + 'Z', 'target': target, 'settings': {}, 'props': {}}
+            results = {'timestamp': datetime.now(timezone.utc).isoformat(), 'target': target, 'settings': {}, 'props': {}}
 
             for name, (ns, key) in checks.items():
                 try:
@@ -5152,7 +5201,12 @@ class ApexOptimizerWindow(QMainWindow):
             return ""
         target = '127.0.0.1:5555'
         try:
-            r = subprocess.run([adb_exe, '-s', target] + shell_args, capture_output=True, text=True, timeout=4)
+            subprocess.run([adb_exe, 'connect', target], capture_output=True, text=True, timeout=4)
+            cmd = [adb_exe, '-s', target]
+            if not shell_args or str(shell_args[0]).strip().lower() != 'shell':
+                cmd.append('shell')
+            cmd += list(shell_args or [])
+            r = subprocess.run(cmd, capture_output=True, text=True, timeout=4)
             txt = (r.stdout or '').strip()
             if txt.lower() in {'', 'null', 'none'}:
                 return ""
@@ -5160,20 +5214,59 @@ class ApexOptimizerWindow(QMainWindow):
         except Exception:
             return ""
 
+    def _normalize_adb_numeric_text(self, value_text: str, decimals: int = 1) -> str:
+        raw = (value_text or '').strip().replace(',', '.')
+        if not raw:
+            return ""
+        try:
+            numeric = Decimal(raw)
+        except (InvalidOperation, ValueError):
+            try:
+                numeric = Decimal(str(float(raw)))
+            except Exception:
+                return raw
+        quant = Decimal('1').scaleb(-decimals)
+        numeric = numeric.quantize(quant)
+        return format(numeric, f'.{decimals}f')
+
     def _refresh_adb_sensitivity_values(self):
         if not self._adb_connected:
             self._set_adb_sensitivity_waiting()
             return
 
-        touch_scale = self._adb_shell_get_text(['shell', 'settings', 'get', 'system', 'touch.size.scale']) or '1.0'
-        pointer_speed = self._adb_shell_get_text(['shell', 'settings', 'get', 'system', 'pointer_speed']) or '0'
+        touch_scale_raw = self._adb_shell_get_text(['settings', 'get', 'system', 'touch.size.scale'])
+        pointer_speed_raw = self._adb_shell_get_text(['settings', 'get', 'system', 'pointer_speed'])
+        touch_scale = self._normalize_adb_numeric_text(touch_scale_raw, decimals=1)
+        pointer_speed = self._normalize_adb_numeric_text(pointer_speed_raw, decimals=0)
 
         if getattr(self, '_adb_sens_longe_current_label', None):
-            self._adb_sens_longe_current_label.setText(f"Valor atual: {touch_scale}")
-            self._adb_sens_longe_current_label.setStyleSheet(f"color: {YELLOW}; background: transparent;")
+            if touch_scale:
+                self._adb_sens_longe_current_label.setText(f"Valor atual: {touch_scale}")
+                self._adb_sens_longe_current_label.setStyleSheet(f"color: {YELLOW}; background: transparent;")
+            else:
+                self._adb_sens_longe_current_label.setText("Valor atual: sem leitura")
+                self._adb_sens_longe_current_label.setStyleSheet(f"color: {RED2}; background: transparent;")
         if getattr(self, '_adb_sens_perto_current_label', None):
-            self._adb_sens_perto_current_label.setText(f"Valor atual: {pointer_speed}")
-            self._adb_sens_perto_current_label.setStyleSheet(f"color: {YELLOW}; background: transparent;")
+            if pointer_speed:
+                self._adb_sens_perto_current_label.setText(f"Valor atual: {pointer_speed}")
+                self._adb_sens_perto_current_label.setStyleSheet(f"color: {YELLOW}; background: transparent;")
+            else:
+                self._adb_sens_perto_current_label.setText("Valor atual: sem leitura")
+                self._adb_sens_perto_current_label.setStyleSheet(f"color: {RED2}; background: transparent;")
+
+    def _verify_adb_sensitivity_value(self, kind: str, expected_value: str):
+        kind = str(kind or '').lower()
+        if kind == 'longe':
+            actual_raw = self._adb_shell_get_text(['settings', 'get', 'system', 'touch.size.scale'])
+            actual = self._normalize_adb_numeric_text(actual_raw, decimals=1)
+            expected = self._normalize_adb_numeric_text(expected_value, decimals=1)
+        else:
+            actual_raw = self._adb_shell_get_text(['settings', 'get', 'system', 'pointer_speed'])
+            actual = self._normalize_adb_numeric_text(actual_raw, decimals=0)
+            expected = self._normalize_adb_numeric_text(expected_value, decimals=0)
+        if not expected:
+            return False, actual or actual_raw or ""
+        return actual == expected, actual or actual_raw or ""
 
     def _apply_adb_sensitivity_longe(self):
         if not self._adb_connected or self._adb_busy:
@@ -5184,10 +5277,10 @@ class ApexOptimizerWindow(QMainWindow):
         try:
             value = float(raw)
         except Exception:
-            QMessageBox.warning(self, "Valor inválido", "Digite um valor entre 0.1 e 10.0.")
+            QMessageBox.warning(self, "Valor inválido", "Digite um valor entre 1.1 e 10.0.")
             return
-        if value < 0.1 or value > 10.0:
-            QMessageBox.warning(self, "Fora do limite", "O valor precisa estar entre 0.1 e 10.0.")
+        if value < 1.1 or value > 10.0:
+            QMessageBox.warning(self, "Fora do limite", "O valor precisa estar entre 1.1 e 10.0.")
             return
         value_txt = f"{value:.1f}"
         self._adb_sens_longe_pending_value = value_txt
@@ -5222,7 +5315,6 @@ class ApexOptimizerWindow(QMainWindow):
 
     def _apply_adb_aim(self):
         """Aplica um conjunto de otimizações via ADB que melhoram estabilidade/mira no emulador."""
-        # Target padrão usado no emulador (pode ser alterado pelo usuário no futuro)
         target = '127.0.0.1:5555'
 
         cmds = [
@@ -5830,10 +5922,10 @@ class ApexOptimizerWindow(QMainWindow):
 
         longe_section, self._adb_sens_longe_input, self._adb_sens_longe_current_label, self._adb_sens_longe_apply_button = _make_sensitivity_row(
             "AJUSTE LONGE",
-            "Use valores como 1.0... limites aceitos de 0.1 a 10.0.",
+            "Use valores como 1.1... limites aceitos de 1.1 a 10.0.",
             "Valor atual: aguardando conexão...",
-            "Ex: 1.0",
-            QDoubleValidator(0.1, 10.0, 1, self),
+            "Ex: 1.1",
+            QDoubleValidator(1.1, 10.0, 1, self),
             "✅  APLICAR",
             "#15253f",
             "#274d7c",
@@ -5853,12 +5945,6 @@ class ApexOptimizerWindow(QMainWindow):
             self._apply_adb_sensitivity_perto,
         )
         sl.addWidget(perto_section)
-
-        sensitivity_note = QLabel("O valor atual é lido após conectar no ADB e atualizado quando você aplicar um novo valor.")
-        sensitivity_note.setFont(QFont("Consolas", 9))
-        sensitivity_note.setWordWrap(True)
-        sensitivity_note.setStyleSheet(f"color: {YELLOW}; background: transparent;")
-        sl.addWidget(sensitivity_note)
 
         layout.addWidget(sensitivity_card)
         layout.addStretch(1)
@@ -5946,8 +6032,6 @@ class ApexOptimizerWindow(QMainWindow):
                 [
                     ('remove_bloatware', '🗑 Remover apps padrão seguros',
                      'Remove apps opcionais sem tocar na Store, Widgets ou componentes do shell'),
-                    ('clone_power_plan', '⚡ Clonar plano de energia ativo',
-                     'Exporta o plano ativo atual para assets/power_plan_global.pow'),
                     ('apply_power_plan', '🔁 Aplicar plano de energia clonado',
                      'Importa o .pow salvo e ativa o plano exportado'),
                     ('perf_storage', '💾 Limpeza de temporários e memória',
@@ -6253,8 +6337,8 @@ class ApexOptimizerWindow(QMainWindow):
         logo_label.setFixedSize(250, 150)
         logo_label.setStyleSheet("background: transparent;")
         logo_label.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
-        logo_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'assets', 'logo_opções.png')
-        if os.path.isfile(logo_path):
+        logo_path = self._find_logo_path()
+        if logo_path and os.path.isfile(logo_path):
             pix = self._load_transparent_logo_pixmap(logo_path, 250, 150)
             if not pix.isNull():
                 logo_label.setPixmap(pix)
@@ -8333,25 +8417,79 @@ if ($gamesTaskOn) { $score += 10 }
         subprocess.run('shutdown /r /t 5 /f /c "APPEX OPTIMIZER - Reiniciando"',
                        shell=True, capture_output=True)
 
+    def _shutdown_background_processes(self):
+        """Stop local workers and kill child processes started by this app."""
+        try:
+            if self._live_worker and self._live_worker.isRunning():
+                self._live_worker.stop()
+                self._live_worker.wait(2000)
+        except Exception:
+            pass
+
+        for worker_name in ('_scan_worker', '_optimize_worker', '_driver_worker', '_adb_worker'):
+            try:
+                worker = getattr(self, worker_name, None)
+                if worker and worker.isRunning():
+                    if hasattr(worker, 'stop'):
+                        try:
+                            worker.stop()
+                        except Exception:
+                            pass
+                    worker.wait(3000)
+            except Exception:
+                pass
+
+        try:
+            bridge = None
+            if getattr(self, '_live_worker', None) and getattr(self._live_worker, '_clock_reader', None):
+                bridge = getattr(self._live_worker._clock_reader, '_lhm_bridge', None)
+            if bridge and hasattr(bridge, 'stop'):
+                bridge.stop()
+        except Exception:
+            pass
+
+        try:
+            global _LHM_PROCESS
+            proc = globals().get('_LHM_PROCESS')
+            if proc is not None:
+                try:
+                    if proc.poll() is None:
+                        proc.terminate()
+                        try:
+                            proc.wait(timeout=1)
+                        except Exception:
+                            proc.kill()
+                except Exception:
+                    pass
+                _LHM_PROCESS = None
+        except Exception:
+            pass
+
+        if PSUTIL_OK:
+            try:
+                current = psutil.Process()
+                children = current.children(recursive=True)
+                for child in children:
+                    try:
+                        if child.is_running():
+                            child.terminate()
+                    except Exception:
+                        pass
+                gone, alive = psutil.wait_procs(children, timeout=1.5)
+                for child in alive:
+                    try:
+                        child.kill()
+                    except Exception:
+                        pass
+            except Exception:
+                pass
+
     # ═══════════════════════════════════════════════════════════════════════════
     # ─── WINDOW EVENTS ───────────────────────────────────────────────────────
     # ═══════════════════════════════════════════════════════════════════════════
 
     def closeEvent(self, event: QCloseEvent):
-        # Parar workers
-        if self._live_worker and self._live_worker.isRunning():
-            self._live_worker.stop()
-            self._live_worker.wait(2000)
-
-        if self._scan_worker and self._scan_worker.isRunning():
-            self._scan_worker.wait(3000)
-
-        if self._optimize_worker and self._optimize_worker.isRunning():
-            self._optimize_worker.wait(5000)
-
-        if self._driver_worker and self._driver_worker.isRunning():
-            self._driver_worker.wait(3000)
-
+        self._shutdown_background_processes()
         self._hide_snap_preview()
         event.accept()
 
@@ -8575,16 +8713,11 @@ def _find_app_logo():
     bundle_base = getattr(sys, '_MEIPASS', None)
 
     candidates = [
-        'assets/logo_opções.png',
-        'logo_opções.png',
-        'apex_optimize_logo_transparent.png',
+        'assets/apex_optimize_logo.ico',
+        'apex_optimize_logo.ico',
         'assets/apex_optimize_logo_transparent.png',
         'apex_optimize_logo.png',
-        'assets/apex_optimize_logo.png',
-        'appex_logo.png',
-        'assets/appex_logo.png',
-        'logo.png',
-        'assets/logo.png',
+        'assets/apex_optimize_logo_transparent.png',
     ]
 
     roots = [app_base, local_base]

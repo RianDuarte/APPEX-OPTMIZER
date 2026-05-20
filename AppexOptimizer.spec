@@ -5,7 +5,7 @@ a = Analysis(
     ['main.py'],
     pathex=[],
     binaries=[],
-    datas=[('C:\\Users\\RIan\\Desktop\\gamer_optimizer\\assets', 'assets'), ('C:\\Users\\RIan\\Desktop\\gamer_optimizer\\tools\\lhm_bridge\\publish', 'tools\\lhm_bridge\\publish')],
+    datas=[('C:\\Users\\RIan\\Desktop\\gamer_optimizer\\assets\\adb', 'assets\\adb'), ('C:\\Users\\RIan\\Desktop\\gamer_optimizer\\assets\\apex_optimize_logo.ico', 'assets'), ('C:\\Users\\RIan\\Desktop\\gamer_optimizer\\assets\\apex_optimize_logo_transparent.png', 'assets'), ('C:\\Users\\RIan\\Desktop\\gamer_optimizer\\tools\\lhm_bridge\\publish\\lhm_bridge.exe', 'tools\\lhm_bridge\\publish')],
     hiddenimports=[],
     hookspath=[],
     hooksconfig={},

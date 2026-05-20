@@ -6,6 +6,8 @@ color 0C
 set "ROOT=%~dp0"
 pushd "%ROOT%"
 
+taskkill /f /im AppexOptimizer.exe >nul 2>&1
+
 if exist "build" rmdir /s /q "build"
 if exist "dist" rmdir /s /q "dist"
 
@@ -49,16 +51,18 @@ echo.
 
 :: Compilar .exe
 echo  [*] Compilando AppexOptimizer.exe...
-echo  (Isso pode demorar 1-3 minutos...)
+echo  (Modo onefile com startup otimizado.)
 echo.
 
 set "APP_ICON_ARG="
 if exist "%ROOT%assets\apex_optimize_logo.ico" set "APP_ICON_ARG=--icon %ROOT%assets\apex_optimize_logo.ico"
-if not defined APP_ICON_ARG if exist "%ROOT%assets\appex_logo.ico" set "APP_ICON_ARG=--icon %ROOT%assets\appex_logo.ico"
+if not defined APP_ICON_ARG if exist "%ROOT%assets\apex_optimize_logo_transparent.png" set "APP_ICON_ARG=--icon %ROOT%assets\apex_optimize_logo_transparent.png"
 
 set "APP_DATA_ARGS="
-if exist "%ROOT%assets" set "APP_DATA_ARGS=%APP_DATA_ARGS% --add-data %ROOT%assets;assets"
-if exist "%ROOT%tools\lhm_bridge\publish" set "APP_DATA_ARGS=%APP_DATA_ARGS% --add-data %ROOT%tools\lhm_bridge\publish;tools\lhm_bridge\publish"
+if exist "%ROOT%assets\adb" set "APP_DATA_ARGS=%APP_DATA_ARGS% --add-data %ROOT%assets\adb;assets\adb"
+if exist "%ROOT%assets\apex_optimize_logo.ico" set "APP_DATA_ARGS=%APP_DATA_ARGS% --add-data %ROOT%assets\apex_optimize_logo.ico;assets"
+if exist "%ROOT%assets\apex_optimize_logo_transparent.png" set "APP_DATA_ARGS=%APP_DATA_ARGS% --add-data %ROOT%assets\apex_optimize_logo_transparent.png;assets"
+if exist "%ROOT%tools\lhm_bridge\publish\lhm_bridge.exe" set "APP_DATA_ARGS=%APP_DATA_ARGS% --add-data %ROOT%tools\lhm_bridge\publish\lhm_bridge.exe;tools\lhm_bridge\publish"
 
 REM Usa python -m para nao depender do PATH
 python -m PyInstaller ^
@@ -80,13 +84,19 @@ if errorlevel 1 (
 )
 
 echo.
+if exist "dist\AppexOptimizer.exe" (
+    copy /y "dist\AppexOptimizer.exe" "AppexOptimizer.exe" >nul
+    if exist build rmdir /s /q build
+    if exist dist rmdir /s /q dist
+)
+
 echo  ============================================================
-echo  [OK] AppexOptimizer.exe criado em: dist\AppexOptimizer.exe
+echo  [OK] AppexOptimizer.exe criado na raiz do projeto
 echo  ============================================================
 echo.
 
-if exist dist\AppexOptimizer.exe if not defined APPEX_SKIP_OPEN_DIST (
-    explorer dist
+if exist "AppexOptimizer.exe" if not defined APPEX_SKIP_OPEN_DIST (
+    start "" "%ROOT%AppexOptimizer.exe"
 )
 
 popd

@@ -1,0 +1,36 @@
+{
+  "timestamp": "2026-05-20T02:20:20.626505Z",
+  "target": "127.0.0.1:5555",
+  "settings": {
+    "global.window_animation_scale": "0",
+    "global.transition_animation_scale": "0",
+    "global.animator_duration_scale": "0",
+    "secure.long_press_timeout": "300",
+    "secure.multi_press_timeout": "300",
+    "secure.tap_duration_threshold": "80",
+    "system.touch_pressure_scale": "1.0",
+    "system.touch.orientationAware": "0",
+    "system.show_touches": "0",
+    "system.accelerometer_rotation": "0",
+    "global.force_gpu_rendering": "1",
+    "global.hardware_accelerated_rendering_enabled": "1",
+    "system.min_refresh_rate": "60",
+    "system.peak_refresh_rate": "120",
+    "global.low_power": "0"
+  },
+  "props": {
+    "debug.hwui.renderer": "opengl",
+    "debug.hwui.disable_vsync": "false",
+    "debug.hwui.fps_divisor": "1",
+    "debug.hwui.profile": "false",
+    "debug.hwui.overdraw": "false",
+    "debug.hwui.skia_atrace_enabled": "0",
+    "debug.sf.disable_backpressure": "0",
+    "debug.sf.enable_gl_backpressure": "1",
+    "debug.sf.latch_unsignaled": "0",
+    "debug.sf.disable_client_composition_cache": "0",
+    "debug.sf.predict_hwc_composition_strategy": "1",
+    "debug.sf.present_time_offset_from_vsync_ns": "0",
+    "debug.egl.swapinterval": "1"
+  }
+}

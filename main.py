@@ -41,7 +41,8 @@ from PySide6.QtWidgets import (
     QGridLayout, QLabel, QPushButton, QFrame, QScrollArea,
     QTextEdit, QCheckBox, QTabBar, QStackedWidget, QSizePolicy,
     QDialog, QSpacerItem, QGraphicsDropShadowEffect, QGraphicsOpacityEffect, QToolTip,
-    QLayout, QMessageBox,
+    QLineEdit,
+    QToolButton, QLayout, QMessageBox,
     QProgressBar, QSplitter
 )
 from PySide6.QtCore import (
@@ -55,7 +56,7 @@ from PySide6.QtGui import (
     QLinearGradient, QRadialGradient, QBrush, QPen,
     QFontDatabase, QCursor, QMouseEvent, QResizeEvent,
     QEnterEvent, QPaintEvent, QCloseEvent, QFocusEvent,
-    QAction, QImage, QRegion, QGuiApplication
+    QAction, QImage, QRegion, QGuiApplication, QDoubleValidator, QIntValidator
 )
 
 # ─── OpenGL para aceleração de hardware ───────────────────────────────────────
@@ -1880,6 +1881,63 @@ class HoverButton(QPushButton):
         self._pressed_bg = "#d01b36"
         self.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
         self._update_style()
+        # Tooltip hover support (uses the app's TooltipWidget for consistent style)
+        self._help_text = None
+        self.setMouseTracking(True)
+        self.setAttribute(Qt.WidgetAttribute.WA_Hover, True)
+        self._tooltip_timer = QTimer(self)
+        self._tooltip_timer.setSingleShot(True)
+        self._tooltip_timer.setInterval(160)
+        self._tooltip_timer.timeout.connect(self._show_help_tooltip)
+
+    def set_help_text(self, text: str):
+        self._help_text = text
+
+    def enterEvent(self, event):
+        try:
+            if self._help_text:
+                self._tooltip_timer.start()
+        except Exception:
+            pass
+        super().enterEvent(event)
+
+    def leaveEvent(self, event):
+        try:
+            if hasattr(self, '_tooltip_timer') and self._tooltip_timer.isActive():
+                self._tooltip_timer.stop()
+            if hasattr(self, '_tooltip_widget') and self._tooltip_widget:
+                try:
+                    self._tooltip_widget.hide_with_fade()
+                except Exception:
+                    self._tooltip_widget.hide()
+                    self._tooltip_widget.deleteLater()
+                self._tooltip_widget = None
+        except Exception:
+            pass
+        super().leaveEvent(event)
+
+    def _show_help_tooltip(self):
+        try:
+            if not self._help_text:
+                return
+            text = html.escape(self._help_text).replace('\n', '<br/>')
+            html_text = f"<div style='line-height:1.25; color: {WHITE};'>{text}</div>"
+            if hasattr(self, '_tooltip_widget') and self._tooltip_widget:
+                try:
+                    self._tooltip_widget._label.setText(html_text)
+                    anchor = self.mapToGlobal(self.rect().center())
+                    self._tooltip_widget.show_at(anchor)
+                    return
+                except Exception:
+                    try:
+                        self._tooltip_widget.deleteLater()
+                    except Exception:
+                        pass
+            self._tooltip_widget = TooltipWidget(html_text)
+            anchor = self.mapToGlobal(self.rect().center())
+            self._tooltip_widget.show_at(anchor)
+        except Exception:
+            QToolTip.showText(QCursor.pos(), self._help_text or "", self)
 
     def set_colors(self, normal_bg, hover_bg, normal_fg=WHITE, hover_fg=WHITE):
         self._normal_bg = normal_bg
@@ -3638,6 +3696,17 @@ class ApexOptimizerWindow(QMainWindow):
         self._adb_worker = None
         self._adb_connected = False
         self._adb_started = False
+        self._adb_optimizations_applied = False
+        self._adb_sens_longe_input = None
+        self._adb_sens_longe_current_label = None
+        self._adb_sens_longe_apply_button = None
+        self._adb_sens_longe_hint_label = None
+        self._adb_sens_longe_pending_value = ""
+        self._adb_sens_perto_input = None
+        self._adb_sens_perto_current_label = None
+        self._adb_sens_perto_apply_button = None
+        self._adb_sens_perto_hint_label = None
+        self._adb_sens_perto_pending_value = ""
         self._adb_busy = False
         self._adb_busy_desc = ""
         self._adb_busy_started_at = 0.0
@@ -4743,13 +4812,13 @@ class ApexOptimizerWindow(QMainWindow):
             if hasattr(self, '_adb_apply_aim_button'):
                 try:
                     self._adb_apply_aim_button.setEnabled(True)
-                    self._adb_apply_aim_button.setText("🎯  APLICAR ADB")
+                    self._adb_apply_aim_button.setText("🎯  APLICAR OTIMIZAÇÕES")
                 except Exception:
                     pass
             if hasattr(self, '_adb_revert_aim_button'):
                 try:
                     self._adb_revert_aim_button.setEnabled(True)
-                    self._adb_revert_aim_button.setText("↩️  REVERTER ADB")
+                    self._adb_revert_aim_button.setText("↩️  REVERTER")
                 except Exception:
                     pass
 
@@ -4828,12 +4897,46 @@ class ApexOptimizerWindow(QMainWindow):
             self._adb_started = True if 'start-server' in description.lower() or 'iniciar' in description.lower() else self._adb_started
             if is_connect_action:
                 self._adb_connected = True
+                # enable ADB action buttons now that we're connected
+                try:
+                    if hasattr(self, '_adb_apply_aim_button'):
+                        self._adb_apply_aim_button.setEnabled(True)
+                        self._adb_apply_aim_button.setText("🎯  APLICAR OTIMIZAÇÕES")
+                except Exception:
+                    pass
+                try:
+                    self._set_adb_sensitivity_controls_enabled(True)
+                except Exception:
+                    pass
+                try:
+                    if hasattr(self, '_adb_revert_aim_button'):
+                        self._adb_revert_aim_button.setEnabled(True)
+                        self._adb_revert_aim_button.setText("↩️  REVERTER")
+                except Exception:
+                    pass
         self._stop_adb_busy_animation()
         self._set_adb_controls_busy(False, description)
         self._adb_pending_action = ""
         if ok:
             if is_connect_action:
                 status_text = "ADB conectado com sucesso"
+                # Após conexão bem sucedida, salva snapshot dos settings/getprop relevantes
+                try:
+                    # run in background to avoid blocking UI
+                    threading.Thread(target=self._save_adb_backup_async, daemon=True).start()
+                except Exception:
+                    pass
+                # cancel any pending restore timer for connect button
+                try:
+                    if hasattr(self, '_adb_connect_restore_timer') and isinstance(self._adb_connect_restore_timer, QTimer):
+                        if self._adb_connect_restore_timer.isActive():
+                            self._adb_connect_restore_timer.stop()
+                except Exception:
+                    pass
+                try:
+                    self._refresh_adb_sensitivity_values()
+                except Exception:
+                    pass
             elif is_apply_action:
                 status_text = "Otimizações ADB aplicadas"
             elif is_revert_action:
@@ -4846,21 +4949,62 @@ class ApexOptimizerWindow(QMainWindow):
             self._log_widget.append_log(f"[ADB] {description} concluído.", "ok")
             if 'iniciar' in description.lower() and hasattr(self, '_adb_connect_button'):
                 self._adb_connect_button.setEnabled(True)
-            if is_apply_action and hasattr(self, '_adb_apply_aim_button'):
+            # If apply finished successfully, mark applied and update buttons
+            if is_apply_action:
                 try:
-                    self._adb_apply_aim_button.setEnabled(True)
-                    self._adb_apply_aim_button.setText("🎯  APLICAR ADB")
+                    self._adb_optimizations_applied = True
+                    if hasattr(self, '_adb_apply_aim_button'):
+                        self._adb_apply_aim_button.setEnabled(False)
+                        self._adb_apply_aim_button.setText("✓  APLICADO")
+                        self._adb_apply_aim_button.setToolTip("Otimizações aplicadas — clique REVERTER para restaurar")
+                    if hasattr(self, '_adb_revert_aim_button'):
+                        self._adb_revert_aim_button.setEnabled(True)
+                        self._adb_revert_aim_button.setToolTip("")
                 except Exception:
                     pass
-            if is_revert_action and hasattr(self, '_adb_revert_aim_button'):
+            # If revert finished successfully, clear applied flag and update buttons
+            if is_revert_action:
                 try:
-                    self._adb_revert_aim_button.setEnabled(True)
-                    self._adb_revert_aim_button.setText("↩️  REVERTER ADB")
+                    self._adb_optimizations_applied = False
+                    if hasattr(self, '_adb_apply_aim_button'):
+                        self._adb_apply_aim_button.setEnabled(True if self._adb_connected else False)
+                        self._adb_apply_aim_button.setText("🎯  APLICAR OTIMIZAÇÕES")
+                        self._adb_apply_aim_button.setToolTip("")
+                    if hasattr(self, '_adb_revert_aim_button'):
+                        self._adb_revert_aim_button.setEnabled(True if self._adb_connected else False)
+                        self._adb_revert_aim_button.setToolTip("")
+                except Exception:
+                    pass
+            if 'sensibilidade' in desc or 'touch.size.scale' in desc or 'pointer_speed' in desc:
+                try:
+                    self._refresh_adb_sensitivity_values()
+                    if 'longe' in desc and getattr(self, '_adb_sens_longe_input', None):
+                        self._adb_sens_longe_input.clear()
+                        self._adb_sens_longe_input.setFocus()
+                    elif 'perto' in desc and getattr(self, '_adb_sens_perto_input', None):
+                        self._adb_sens_perto_input.clear()
+                        self._adb_sens_perto_input.setFocus()
                 except Exception:
                     pass
         else:
             if is_connect_action:
                 status_text = "Falha ao conectar no ADB"
+                # disable action buttons on failed connection
+                try:
+                    if hasattr(self, '_adb_apply_aim_button'):
+                        self._adb_apply_aim_button.setEnabled(False)
+                except Exception:
+                    pass
+                try:
+                    if hasattr(self, '_adb_revert_aim_button'):
+                        self._adb_revert_aim_button.setEnabled(False)
+                except Exception:
+                    pass
+                try:
+                    self._set_adb_sensitivity_controls_enabled(False)
+                    self._set_adb_sensitivity_waiting()
+                except Exception:
+                    pass
             elif is_apply_action:
                 status_text = "Falha ao aplicar otimizações ADB"
             elif is_revert_action:
@@ -4875,6 +5019,16 @@ class ApexOptimizerWindow(QMainWindow):
                 self._log_widget.append_log(f"[ADB] Falha em {description}: {output}", "error")
             else:
                 self._log_widget.append_log(f"[ADB] Falha em {description}.", "error")
+            if 'sensibilidade' in desc or 'touch.size.scale' in desc or 'pointer_speed' in desc:
+                try:
+                    if 'longe' in desc and getattr(self, '_adb_sens_longe_input', None):
+                        if getattr(self, '_adb_sens_longe_pending_value', ''):
+                            self._adb_sens_longe_input.setText(self._adb_sens_longe_pending_value)
+                    elif 'perto' in desc and getattr(self, '_adb_sens_perto_input', None):
+                        if getattr(self, '_adb_sens_perto_pending_value', ''):
+                            self._adb_sens_perto_input.setText(self._adb_sens_perto_pending_value)
+                except Exception:
+                    pass
             if 'iniciar' in description.lower() and hasattr(self, '_adb_connect_button'):
                 self._adb_connect_button.setEnabled(False)
         if is_apply_action and hasattr(self, '_adb_apply_aim_button'):
@@ -4886,10 +5040,177 @@ class ApexOptimizerWindow(QMainWindow):
         if is_revert_action and hasattr(self, '_adb_revert_aim_button'):
             try:
                 self._adb_revert_aim_button.setEnabled(True)
-                self._adb_revert_aim_button.setText("↩️  REVERTER ADB")
+                self._adb_revert_aim_button.setText("↩️  REVERTER")
             except Exception:
                 pass
         self._update_adb_emulator_notice()
+
+    def _save_adb_backup_async(self):
+        """Coleta valores atuais do emulador via ADB e salva em assets/adb_backup.json."""
+        try:
+            adb_exe = self._get_adb_exe()
+            if not adb_exe:
+                return
+            adb_dir = os.path.dirname(adb_exe)
+            target = '127.0.0.1:5555'
+            checks = {
+                # settings: (namespace, key)
+                'window_animation_scale': ('global', 'window_animation_scale'),
+                'transition_animation_scale': ('global', 'transition_animation_scale'),
+                'animator_duration_scale': ('global', 'animator_duration_scale'),
+                'long_press_timeout': ('secure', 'long_press_timeout'),
+                'multi_press_timeout': ('secure', 'multi_press_timeout'),
+                'tap_duration_threshold': ('secure', 'tap_duration_threshold'),
+                'touch_pressure_scale': ('system', 'touch_pressure_scale'),
+                'touch_orientationAware': ('system', 'touch.orientationAware'),
+                'show_touches': ('system', 'show_touches'),
+                'accelerometer_rotation': ('system', 'accelerometer_rotation'),
+                'force_gpu_rendering': ('global', 'force_gpu_rendering'),
+                'hardware_accel_enabled': ('global', 'hardware_accelerated_rendering_enabled'),
+                'min_refresh_rate': ('system', 'min_refresh_rate'),
+                'peak_refresh_rate': ('system', 'peak_refresh_rate'),
+                'low_power': ('global', 'low_power'),
+            }
+            prop_checks = [
+                'debug.hwui.renderer', 'debug.hwui.disable_vsync', 'debug.hwui.fps_divisor',
+                'debug.hwui.profile', 'debug.hwui.overdraw', 'debug.hwui.skia_atrace_enabled',
+                'debug.sf.disable_backpressure', 'debug.sf.enable_gl_backpressure',
+                'debug.sf.latch_unsignaled', 'debug.sf.disable_client_composition_cache',
+                'debug.sf.predict_hwc_composition_strategy', 'debug.sf.present_time_offset_from_vsync_ns',
+                'debug.egl.swapinterval'
+            ]
+
+            results = {'timestamp': datetime.utcnow().isoformat() + 'Z', 'target': target, 'settings': {}, 'props': {}}
+
+            for name, (ns, key) in checks.items():
+                try:
+                    cmd = [adb_exe, '-s', target, 'shell', 'settings', 'get', ns, key]
+                    r = subprocess.run(cmd, capture_output=True, text=True, timeout=3)
+                    val = (r.stdout or '').strip()
+                    if not val:
+                        val = None
+                except Exception:
+                    val = None
+                results['settings'][f"{ns}.{key}"] = val
+
+            for prop in prop_checks:
+                try:
+                    cmd = [adb_exe, '-s', target, 'shell', 'getprop', prop]
+                    r = subprocess.run(cmd, capture_output=True, text=True, timeout=2)
+                    val = (r.stdout or '').strip()
+                    if not val:
+                        val = None
+                except Exception:
+                    val = None
+                results['props'][prop] = val
+
+            # Save to assets
+            try:
+                base = os.path.dirname(os.path.abspath(__file__))
+                assets_dir = os.path.join(base, 'assets')
+                os.makedirs(assets_dir, exist_ok=True)
+                out_path = os.path.join(assets_dir, 'adb_backup.json')
+                with open(out_path, 'w', encoding='utf-8') as f:
+                    json.dump(results, f, indent=2, ensure_ascii=False)
+                try:
+                    self._log_widget.append_log(f"[ADB] Backup de configurações salvo em assets/adb_backup.json", "info")
+                except Exception:
+                    pass
+            except Exception:
+                pass
+        except Exception:
+            pass
+
+    def _set_adb_sensitivity_controls_enabled(self, enabled: bool):
+        enabled = bool(enabled and self._adb_connected and not self._adb_busy)
+        controls = [
+            getattr(self, '_adb_sens_longe_input', None),
+            getattr(self, '_adb_sens_longe_apply_button', None),
+            getattr(self, '_adb_sens_perto_input', None),
+            getattr(self, '_adb_sens_perto_apply_button', None),
+        ]
+        for widget in controls:
+            if widget is not None:
+                try:
+                    widget.setEnabled(enabled)
+                    if isinstance(widget, HoverButton):
+                        widget.setToolTip("" if enabled else "Requer conexão ADB")
+                except Exception:
+                    pass
+
+    def _set_adb_sensitivity_waiting(self):
+        if getattr(self, '_adb_sens_longe_current_label', None):
+            self._adb_sens_longe_current_label.setText("Valor atual: aguardando conexão...")
+            self._adb_sens_longe_current_label.setStyleSheet(f"color: {YELLOW}; background: transparent;")
+        if getattr(self, '_adb_sens_perto_current_label', None):
+            self._adb_sens_perto_current_label.setText("Valor atual: aguardando conexão...")
+            self._adb_sens_perto_current_label.setStyleSheet(f"color: {YELLOW}; background: transparent;")
+
+    def _adb_shell_get_text(self, shell_args: List[str]) -> str:
+        adb_exe = self._get_adb_exe()
+        if not adb_exe:
+            return ""
+        target = '127.0.0.1:5555'
+        try:
+            r = subprocess.run([adb_exe, '-s', target] + shell_args, capture_output=True, text=True, timeout=4)
+            txt = (r.stdout or '').strip()
+            if txt.lower() in {'', 'null', 'none'}:
+                return ""
+            return txt
+        except Exception:
+            return ""
+
+    def _refresh_adb_sensitivity_values(self):
+        if not self._adb_connected:
+            self._set_adb_sensitivity_waiting()
+            return
+
+        touch_scale = self._adb_shell_get_text(['shell', 'settings', 'get', 'system', 'touch.size.scale']) or '1.0'
+        pointer_speed = self._adb_shell_get_text(['shell', 'settings', 'get', 'system', 'pointer_speed']) or '0'
+
+        if getattr(self, '_adb_sens_longe_current_label', None):
+            self._adb_sens_longe_current_label.setText(f"Valor atual: {touch_scale}")
+            self._adb_sens_longe_current_label.setStyleSheet(f"color: {YELLOW}; background: transparent;")
+        if getattr(self, '_adb_sens_perto_current_label', None):
+            self._adb_sens_perto_current_label.setText(f"Valor atual: {pointer_speed}")
+            self._adb_sens_perto_current_label.setStyleSheet(f"color: {YELLOW}; background: transparent;")
+
+    def _apply_adb_sensitivity_longe(self):
+        if not self._adb_connected or self._adb_busy:
+            return
+        if not getattr(self, '_adb_sens_longe_input', None):
+            return
+        raw = self._adb_sens_longe_input.text().strip().replace(',', '.')
+        try:
+            value = float(raw)
+        except Exception:
+            QMessageBox.warning(self, "Valor inválido", "Digite um valor entre 0.1 e 10.0.")
+            return
+        if value < 0.1 or value > 10.0:
+            QMessageBox.warning(self, "Fora do limite", "O valor precisa estar entre 0.1 e 10.0.")
+            return
+        value_txt = f"{value:.1f}"
+        self._adb_sens_longe_pending_value = value_txt
+        cmds = [f"-s 127.0.0.1:5555 shell settings put system touch.size.scale {value_txt}"]
+        self._run_adb_commands(cmds, 'Aplicar ajuste de sensibilidade longe')
+
+    def _apply_adb_sensitivity_perto(self):
+        if not self._adb_connected or self._adb_busy:
+            return
+        if not getattr(self, '_adb_sens_perto_input', None):
+            return
+        raw = self._adb_sens_perto_input.text().strip().replace(',', '.')
+        try:
+            value = int(float(raw))
+        except Exception:
+            QMessageBox.warning(self, "Valor inválido", "Digite um valor inteiro entre -7 e 7.")
+            return
+        if value < -7 or value > 7:
+            QMessageBox.warning(self, "Fora do limite", "O valor precisa estar entre -7 e 7.")
+            return
+        self._adb_sens_perto_pending_value = str(value)
+        cmds = [f"-s 127.0.0.1:5555 shell settings put system pointer_speed {value}"]
+        self._run_adb_commands(cmds, 'Aplicar ajuste de sensibilidade perto')
 
     def _start_adb_busy_animation(self, description: str):
         self._adb_busy = True
@@ -4939,11 +5260,11 @@ class ApexOptimizerWindow(QMainWindow):
         self._run_adb_commands(cmds, 'Aplicar otimizações ADB (mira/estabilidade)')
 
     def _revert_adb_aim(self):
-        """Reverte ajustes ADB para um perfil mais padrão no emulador."""
+        """Restaura as configurações salvas no backup `assets/adb_backup.json`."""
         confirm = QMessageBox.question(
             self,
             "Confirmar reversão",
-            "Deseja realmente reverter as otimizações ADB para o perfil padrão?",
+            "Deseja realmente reverter as otimizações ADB para os valores salvos no backup?",
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
             QMessageBox.StandardButton.No,
         )
@@ -4951,41 +5272,94 @@ class ApexOptimizerWindow(QMainWindow):
             self._log_widget.append_log("[ADB] Reversão cancelada pelo usuário.", "info")
             return
 
+        base = os.path.dirname(os.path.abspath(__file__))
+        backup_path = os.path.join(base, 'assets', 'adb_backup.json')
         target = '127.0.0.1:5555'
 
-        cmds = [
-            f"-s {target} shell settings put global window_animation_scale 1",
-            f"-s {target} shell settings put global transition_animation_scale 1",
-            f"-s {target} shell settings put global animator_duration_scale 1",
-            f"-s {target} shell settings put secure long_press_timeout 500", 
-            f"-s {target} shell settings put secure multi_press_timeout 300",
-            f"-s {target} shell settings put secure tap_duration_threshold 100",
-            f"-s {target} shell settings put system touch_pressure_scale 1.0",
-            f"-s {target} shell settings put system touch.orientationAware 1",
-            f"-s {target} shell settings put system show_touches 0",
-            f"-s {target} shell settings put system accelerometer_rotation 1",
-            f"-s {target} shell settings put global force_gpu_rendering 0",
-            f"-s {target} shell settings put global hardware_accelerated_rendering_enabled 0",
-            f"-s {target} shell setprop debug.hwui.renderer skiagl",
-            f"-s {target} shell setprop debug.hwui.disable_vsync false",
-            f"-s {target} shell setprop debug.hwui.fps_divisor 1",
-            f"-s {target} shell setprop debug.hwui.profile false",
-            f"-s {target} shell setprop debug.hwui.overdraw false",
-            f"-s {target} shell setprop debug.hwui.skia_atrace_enabled 0",
-            f"-s {target} shell setprop debug.sf.disable_backpressure 0",
-            f"-s {target} shell setprop debug.sf.enable_gl_backpressure 1",
-            f"-s {target} shell setprop debug.sf.latch_unsignaled 0",
-            f"-s {target} shell setprop debug.sf.disable_client_composition_cache 0",
-            f"-s {target} shell setprop debug.sf.predict_hwc_composition_strategy 0",
-            f"-s {target} shell setprop debug.sf.present_time_offset_from_vsync_ns 0",
-            f"-s {target} shell setprop debug.egl.swapinterval 1",
-            f"-s {target} shell settings delete system min_refresh_rate",
-            f"-s {target} shell settings delete system peak_refresh_rate",
-            f"-s {target} shell settings put global low_power 0",
-            f"-s {target} shell cmd power set-fixed-performance-mode-enabled false",
-        ]
+        if not os.path.isfile(backup_path):
+            ask = QMessageBox.question(
+                self,
+                "Backup não encontrado",
+                "Nenhum backup encontrado (assets/adb_backup.json). Deseja aplicar a reversão padrão em vez disso?",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No,
+            )
+            if ask != QMessageBox.StandardButton.Yes:
+                self._log_widget.append_log("[ADB] Reversão cancelada — sem backup.", "info")
+                return
+            # fallback: apply conservative defaults
+            cmds = [
+                f"-s {target} shell settings put global window_animation_scale 1",
+                f"-s {target} shell settings put global transition_animation_scale 1",
+                f"-s {target} shell settings put global animator_duration_scale 1",
+                f"-s {target} shell settings put secure long_press_timeout 500",
+                f"-s {target} shell settings put secure multi_press_timeout 300",
+                f"-s {target} shell settings put secure tap_duration_threshold 100",
+                f"-s {target} shell settings put system touch_pressure_scale 1.0",
+                f"-s {target} shell settings put system touch.orientationAware 1",
+                f"-s {target} shell settings put system show_touches 0",
+                f"-s {target} shell settings put system accelerometer_rotation 1",
+                f"-s {target} shell settings put global force_gpu_rendering 0",
+                f"-s {target} shell settings put global hardware_accelerated_rendering_enabled 0",
+                f"-s {target} shell setprop debug.hwui.renderer skiagl",
+                f"-s {target} shell setprop debug.egl.swapinterval 1",
+                f"-s {target} shell settings delete system min_refresh_rate",
+                f"-s {target} shell settings delete system peak_refresh_rate",
+                f"-s {target} shell settings put global low_power 0",
+                f"-s {target} shell cmd power set-fixed-performance-mode-enabled false",
+            ]
+            self._run_adb_commands(cmds, 'Reverter otimizações ADB (padrão)')
+            return
 
-        self._run_adb_commands(cmds, 'Reverter otimizações ADB (padrão)')
+        # Load backup and generate commands to restore values
+        try:
+            with open(backup_path, 'r', encoding='utf-8') as f:
+                data = json.load(f)
+        except Exception:
+            QMessageBox.warning(self, "Erro", "Falha ao ler o arquivo de backup.")
+            return
+
+        settings = data.get('settings', {}) or {}
+        props = data.get('props', {}) or {}
+        cmds = []
+
+        def _quote_val(v: Any) -> str:
+            if v is None:
+                return None
+            s = str(v)
+            if not s:
+                return "''"
+            # escape single quotes
+            esc = s.replace("'", "\\'")
+            return f"'{esc}'"
+
+        for k, v in settings.items():
+            try:
+                ns, key = k.split('.', 1)
+            except Exception:
+                continue
+            if v is None:
+                cmds.append(f"-s {target} shell settings delete {ns} {key}")
+            else:
+                q = _quote_val(v)
+                if q is None:
+                    cmds.append(f"-s {target} shell settings delete {ns} {key}")
+                else:
+                    cmds.append(f"-s {target} shell settings put {ns} {key} {q}")
+
+        for prop, v in props.items():
+            q = _quote_val(v)
+            if q is None:
+                # clear prop
+                cmds.append(f"-s {target} shell setprop {prop} ''")
+            else:
+                cmds.append(f"-s {target} shell setprop {prop} {q}")
+
+        # Run restore commands
+        if cmds:
+            self._run_adb_commands(cmds, 'Reverter otimizações ADB (backup)')
+        else:
+            QMessageBox.information(self, "Nenhum comando", "Nenhum valor a restaurar encontrado no backup.")
 
     def _stop_adb_busy_animation(self):
         was_started = self._adb_started
@@ -5050,6 +5424,29 @@ class ApexOptimizerWindow(QMainWindow):
             self._adb_connect_button.setText("🔗  CONECTANDO...")
             self._adb_connect_button.set_colors("#ab152d", "#e61e41", "#fff2f4", "#ffffff")
             self._adb_connect_button.setGraphicsEffect(self._make_adb_glow("#ff4a68", 18))
+            # Restore state shortly if connection fails quickly (avoid stuck text)
+            try:
+                if hasattr(self, '_adb_connect_restore_timer') and isinstance(self._adb_connect_restore_timer, QTimer):
+                    try:
+                        if self._adb_connect_restore_timer.isActive():
+                            self._adb_connect_restore_timer.stop()
+                    except Exception:
+                        pass
+                self._adb_connect_restore_timer = QTimer(self)
+                self._adb_connect_restore_timer.setSingleShot(True)
+                def _restore_connect_btn():
+                    try:
+                        if hasattr(self, '_adb_connect_button'):
+                            self._adb_connect_button.setText("🔗  CONECTAR")
+                            self._adb_connect_button.setEnabled(True)
+                            self._adb_connect_button.set_colors("#3a0f18", "#a7142b", "#fff0f2", "#ffffff")
+                            self._adb_connect_button.setGraphicsEffect(self._make_adb_glow("#ff4a68", 16))
+                    except Exception:
+                        pass
+                self._adb_connect_restore_timer.timeout.connect(_restore_connect_btn)
+                self._adb_connect_restore_timer.start(300)
+            except Exception:
+                pass
 
     def _set_adb_controls_busy(self, busy: bool, description: str = ""):
         start_button = getattr(self, '_adb_start_button', None)
@@ -5063,6 +5460,11 @@ class ApexOptimizerWindow(QMainWindow):
             connect_button.setEnabled(not busy)
             if not busy:
                 connect_button.setGraphicsEffect(self._make_adb_glow("#ff4a68", 16))
+
+        try:
+            self._set_adb_sensitivity_controls_enabled(not busy)
+        except Exception:
+            pass
 
     def _make_adb_glow(self, color_hex: str, blur_radius: int = 16):
         glow = QGraphicsDropShadowEffect(self)
@@ -5080,6 +5482,41 @@ class ApexOptimizerWindow(QMainWindow):
             self._set_status("Abra o emulador antes de iniciar o ADB", YELLOW)
             self._log_widget.append_log("[ADB] Emulador não encontrado. Abra o HD-Player.exe antes de iniciar o ADB.", "info")
             self._update_adb_emulator_notice()
+            # Mostrar 'INICIANDO...' por um curto período para evitar flicker em falhas rápidas
+            try:
+                self._adb_pending_action = ''
+            except Exception:
+                pass
+            try:
+                if hasattr(self, '_adb_start_restore_timer') and isinstance(self._adb_start_restore_timer, QTimer):
+                    try:
+                        if self._adb_start_restore_timer.isActive():
+                            self._adb_start_restore_timer.stop()
+                    except Exception:
+                        pass
+                self._adb_start_restore_timer = QTimer(self)
+                self._adb_start_restore_timer.setSingleShot(True)
+                def _restore_start_btn():
+                    try:
+                        if hasattr(self, '_adb_start_button'):
+                            self._adb_start_button.setText("⚙️  INICIAR ADB")
+                            self._adb_start_button.setEnabled(True)
+                            self._adb_start_button.set_colors("#15253f", "#274d7c", "#eef4ff", "#ffffff")
+                            self._adb_start_button.setGraphicsEffect(self._make_adb_glow("#4bb1ff", 16))
+                    except Exception:
+                        pass
+                self._adb_start_restore_timer.timeout.connect(_restore_start_btn)
+                self._adb_start_restore_timer.start(300)
+            except Exception:
+                # Fallback imediato
+                try:
+                    if hasattr(self, '_adb_start_button'):
+                        self._adb_start_button.setText("⚙️  INICIAR ADB")
+                        self._adb_start_button.setEnabled(True)
+                        self._adb_start_button.set_colors("#15253f", "#274d7c", "#eef4ff", "#ffffff")
+                        self._adb_start_button.setGraphicsEffect(self._make_adb_glow("#4bb1ff", 16))
+                except Exception:
+                    pass
             return
         self._adb_connected = False
         self._run_adb_commands(['kill-server', 'start-server'], 'Iniciar ADB')
@@ -5238,10 +5675,28 @@ class ApexOptimizerWindow(QMainWindow):
         abl.setSpacing(10)
         abl.setContentsMargins(16, 14, 16, 14)
 
+        # Título do bloco com botão de ajuda (?) que mostra um pop-up explicativo
         actions_title = QLabel("Opções ADB")
         actions_title.setFont(QFont("Consolas", 11, QFont.Weight.Bold))
         actions_title.setStyleSheet(f"color: {RED}; background: transparent;")
-        abl.addWidget(actions_title)
+
+        actions_title_row = QWidget()
+        atr_l = QHBoxLayout(actions_title_row)
+        atr_l.setContentsMargins(0, 0, 0, 0)
+        atr_l.setSpacing(6)
+        atr_l.addWidget(actions_title)
+
+        help_text = (
+            "APLICAR OTIMIZAÇÕES:\n"
+            "- Envia uma série de comandos ADB que aplicam otimizações no emulador/dispositivo.\n"
+            "- Ajusta escalas de animação, perfis de energia, taxa mínima/pico de atualização e flags de renderização quando aplicável.\n"
+            "- Focado em melhorar estabilidade e responsividade da mira.\n\n"
+            "REVERTER:\n"
+            "- Restaura valores salvos anteriormente (backup) e remove propriedades aplicadas.\n\n"
+        )
+        atr_l.addWidget(HelpBadge("?", help_text))
+        atr_l.addStretch(1)
+        abl.addWidget(actions_title_row)
 
         actions_row = QWidget()
         actions_row.setStyleSheet("background: transparent;")
@@ -5249,26 +5704,39 @@ class ApexOptimizerWindow(QMainWindow):
         actions_layout.setContentsMargins(0, 0, 0, 0)
         actions_layout.setSpacing(10)
 
-        self._adb_apply_aim_button = HoverButton("🎯  APLICAR ADB")
+        self._adb_apply_aim_button = HoverButton("🎯  APLICAR OTIMIZAÇÕES")
         self._adb_apply_aim_button.setMinimumHeight(48)
+        self._adb_apply_aim_button.setEnabled(False)
+        self._adb_apply_aim_button.setToolTip("Requer conexão ADB")
         self._adb_apply_aim_button.setFont(QFont("Consolas", 11, QFont.Weight.Bold))
         self._adb_apply_aim_button.set_colors("#15253f", "#274d7c", "#eef4ff", "#ffffff")
         self._adb_apply_aim_button.setGraphicsEffect(self._make_adb_glow("#4bb1ff", 16))
 
-        adb_action_btn_width = max(
-            self._adb_start_button.sizeHint().width(),
-            self._adb_connect_button.sizeHint().width(),
-        )
-        self._adb_apply_aim_button.setFixedWidth(adb_action_btn_width)
+        # largura será ajustada após criar os dois botões
         self._adb_apply_aim_button.clicked.connect(self._apply_adb_aim)
         actions_layout.addWidget(self._adb_apply_aim_button)
 
-        self._adb_revert_aim_button = HoverButton("↩️  REVERTER ADB")
+        self._adb_revert_aim_button = HoverButton("↩️  REVERTER")
         self._adb_revert_aim_button.setMinimumHeight(48)
+        self._adb_revert_aim_button.setEnabled(False)
+        self._adb_revert_aim_button.setToolTip("Requer conexão ADB")
         self._adb_revert_aim_button.setFont(QFont("Consolas", 11, QFont.Weight.Bold))
         self._adb_revert_aim_button.set_colors("#3a0f18", "#a7142b", "#fff0f2", "#ffffff")
         self._adb_revert_aim_button.setGraphicsEffect(self._make_adb_glow("#ff4a68", 16))
-        self._adb_revert_aim_button.setFixedWidth(adb_action_btn_width)
+        try:
+            # Calcular largura com base no texto de cada botão e aplicar mesma largura aos dois
+            fm1 = self._adb_apply_aim_button.fontMetrics()
+            fm2 = self._adb_revert_aim_button.fontMetrics()
+            t1 = self._adb_apply_aim_button.text()
+            t2 = self._adb_revert_aim_button.text()
+            w1 = fm1.horizontalAdvance(t1)
+            w2 = fm2.horizontalAdvance(t2)
+            padding = 64
+            final_w = max(w1, w2) + padding
+            self._adb_apply_aim_button.setFixedWidth(final_w)
+            self._adb_revert_aim_button.setFixedWidth(final_w)
+        except Exception:
+            pass
         self._adb_revert_aim_button.clicked.connect(self._revert_adb_aim)
         actions_layout.addWidget(self._adb_revert_aim_button)
 
@@ -5276,6 +5744,123 @@ class ApexOptimizerWindow(QMainWindow):
         abl.addWidget(actions_row)
 
         layout.addWidget(actions_bottom_card)
+
+        sensitivity_card = CardWidget(RED, "#0b0b0d")
+        sl = sensitivity_card.content_layout()
+        sl.setSpacing(10)
+        sl.setContentsMargins(16, 14, 16, 14)
+
+        sensitivity_title_row = QWidget()
+        sensitivity_title_row.setStyleSheet("background: transparent;")
+        sensitivity_title_layout = QHBoxLayout(sensitivity_title_row)
+        sensitivity_title_layout.setContentsMargins(0, 0, 0, 0)
+        sensitivity_title_layout.setSpacing(6)
+
+        sensitivity_title = QLabel("AJUSTE DE SENSIBILIDADE")
+        sensitivity_title.setFont(QFont("Consolas", 11, QFont.Weight.Bold))
+        sensitivity_title.setStyleSheet(f"color: {RED}; background: transparent;")
+        sensitivity_title_layout.addWidget(sensitivity_title)
+        sensitivity_title_layout.addStretch(1)
+        sl.addWidget(sensitivity_title_row)
+
+        def _make_sensitivity_row(title_text, tutorial_text, current_text, placeholder_text, validator, button_text, button_bg, button_hover, apply_callback):
+            section = QWidget()
+            section.setStyleSheet("background: transparent;")
+            section_layout = QVBoxLayout(section)
+            section_layout.setContentsMargins(0, 0, 0, 0)
+            section_layout.setSpacing(6)
+
+            row_title = QLabel(title_text)
+            row_title.setFont(QFont("Consolas", 10, QFont.Weight.Bold))
+            row_title.setStyleSheet(f"color: {WHITE}; background: transparent;")
+            section_layout.addWidget(row_title)
+
+            tutorial = QLabel(tutorial_text)
+            tutorial.setFont(QFont("Segoe UI", 9))
+            tutorial.setWordWrap(True)
+            tutorial.setStyleSheet(f"color: {WHITE2}; background: transparent;")
+            section_layout.addWidget(tutorial)
+
+            current = QLabel(current_text)
+            current.setFont(QFont("Consolas", 9, QFont.Weight.Bold))
+            current.setWordWrap(True)
+            current.setStyleSheet(f"color: {YELLOW}; background: transparent;")
+            section_layout.addWidget(current)
+
+            input_row = QWidget()
+            input_row.setStyleSheet("background: transparent;")
+            input_layout = QHBoxLayout(input_row)
+            input_layout.setContentsMargins(0, 0, 0, 0)
+            input_layout.setSpacing(8)
+
+            value_input = QLineEdit()
+            value_input.setPlaceholderText(placeholder_text)
+            value_input.setEnabled(False)
+            value_input.setFont(QFont("Consolas", 11))
+            value_input.setValidator(validator)
+            value_input.setStyleSheet(f"""
+                QLineEdit {{
+                    background-color: #101118;
+                    color: {WHITE};
+                    border: 1px solid #31343f;
+                    border-radius: 4px;
+                    padding: 8px 10px;
+                    min-height: 20px;
+                }}
+                QLineEdit:disabled {{
+                    color: #666;
+                    background-color: #0d0e13;
+                    border: 1px solid #252833;
+                }}
+            """)
+            input_layout.addWidget(value_input, 1)
+
+            apply_btn = HoverButton(button_text)
+            apply_btn.setEnabled(False)
+            apply_btn.setMinimumHeight(40)
+            apply_btn.setFont(QFont("Consolas", 10, QFont.Weight.Bold))
+            apply_btn.set_colors(button_bg, button_hover, WHITE, WHITE)
+            apply_btn.setGraphicsEffect(self._make_adb_glow(button_hover, 12))
+            apply_btn.clicked.connect(apply_callback)
+            input_layout.addWidget(apply_btn)
+
+            section_layout.addWidget(input_row)
+
+            return section, value_input, current, apply_btn
+
+        longe_section, self._adb_sens_longe_input, self._adb_sens_longe_current_label, self._adb_sens_longe_apply_button = _make_sensitivity_row(
+            "AJUSTE LONGE",
+            "Use valores como 1.0... limites aceitos de 0.1 a 10.0.",
+            "Valor atual: aguardando conexão...",
+            "Ex: 1.0",
+            QDoubleValidator(0.1, 10.0, 1, self),
+            "✅  APLICAR",
+            "#15253f",
+            "#274d7c",
+            self._apply_adb_sensitivity_longe,
+        )
+        sl.addWidget(longe_section)
+
+        perto_section, self._adb_sens_perto_input, self._adb_sens_perto_current_label, self._adb_sens_perto_apply_button = _make_sensitivity_row(
+            "AJUSTE PERTO",
+            "Use valores entre -7 e 7 para deixar a mira mais durinha e estável de perto.",
+            "Valor atual: aguardando conexão...",
+            "Ex: 0",
+            QIntValidator(-7, 7, self),
+            "✅  APLICAR",
+            "#3a0f18",
+            "#a7142b",
+            self._apply_adb_sensitivity_perto,
+        )
+        sl.addWidget(perto_section)
+
+        sensitivity_note = QLabel("O valor atual é lido após conectar no ADB e atualizado quando você aplicar um novo valor.")
+        sensitivity_note.setFont(QFont("Consolas", 9))
+        sensitivity_note.setWordWrap(True)
+        sensitivity_note.setStyleSheet(f"color: {YELLOW}; background: transparent;")
+        sl.addWidget(sensitivity_note)
+
+        layout.addWidget(sensitivity_card)
         layout.addStretch(1)
 
         scroll.setWidget(content)

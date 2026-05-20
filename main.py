@@ -1178,13 +1178,46 @@ Set-ItemProperty -Path $gmpath -Name "AllowAutoGameMode" -Value 1 -Force
 
     def apply_appex_power_plan(self):
         self.log("[⚡] Aplicando APPEX Power Plan...", "head")
-        guid = "12971ba6-1018-43e5-be77-685585bca3dc"
-        result = self.run_cmd(f'powercfg /setactive {guid}', "APPEX Power Plan")
-        if result:
-            self.log(f"[✓] Plano de energia APPEX ativado ({guid})", "ok")
+        custom_name = "APPEX POWER PLAN"
+        fallback_guid = "12971ba6-1018-43e5-be77-685585bca3dc"
+
+        plans = self.list_power_plans()
+        for guid, info in plans.items():
+            if guid.lower() == fallback_guid.lower() or str(info.get('name', '')).strip().upper() == custom_name:
+                if self.run_cmd(f'powercfg /setactive {guid}', "APPEX Power Plan"):
+                    self.log(f"[✓] Plano de energia APPEX ativado ({guid})", "ok")
+                    self.progress(100)
+                    return True
+
+        create_result = subprocess.run(
+            ['powercfg', '/duplicatescheme', '381b4222-f694-41f0-9685-ff5bb260df2e'],
+            capture_output=True, text=True, timeout=30
+        )
+        if create_result.returncode != 0:
+            error_text = (create_result.stderr or create_result.stdout or '').strip()
+            self.log(f"[⚠] Não foi possível criar o APPEX Power Plan: {error_text[:120]}", "warn")
+            return False
+
+        created_guid = None
+        match = re.search(r'([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})', create_result.stdout or '')
+        if match:
+            created_guid = match.group(1)
+
+        if not created_guid:
+            self.log("[⚠] O Windows não retornou o GUID do plano criado", "warn")
+            return False
+
+        subprocess.run(
+            ['powercfg', '/changename', created_guid, custom_name, 'Plano de energia APPEX'],
+            capture_output=True, text=True, timeout=20
+        )
+
+        if self.run_cmd(f'powercfg /setactive {created_guid}', "APPEX Power Plan"):
+            self.log(f"[✓] Plano de energia APPEX criado e ativado ({created_guid})", "ok")
             self.progress(100)
             return True
-        self.log("[⚠] Não foi possível ativar o APPEX Power Plan", "warn")
+
+        self.log("[⚠] O plano foi criado, mas não foi possível ativá-lo", "warn")
         return False
 
     def list_power_plans(self):
@@ -7280,7 +7313,7 @@ class ApexOptimizerWindow(QMainWindow):
             self._set_status(f"{APP_NAME} — Falha ao aplicar APPEX Power Plan.", RED2)
             self._show_dialog(
                 "APPEX Power Plan",
-                "Não foi possível ativar o plano APPEX. Verifique se o GUID existe no sistema.",
+                "Não foi possível ativar o plano APPEX neste PC.",
                 "warning"
             )
 

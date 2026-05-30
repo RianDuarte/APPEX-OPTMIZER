@@ -98,19 +98,41 @@ def get_hardware_fields() -> Dict[str, str]:
     return {
         "machine_guid": get_machine_guid(),
         "motherboard_uuid": get_motherboard_uuid(),
-        "computer_name": get_computer_name(),
         "processor_id": get_processor_id(),
     }
 
 
 def generate_hwid() -> str:
     fields = get_hardware_fields()
-    seed = "|".join(
-        [
-            fields.get("machine_guid") or "NO_GUID",
-            fields.get("motherboard_uuid") or "NO_BOARD_UUID",
-            fields.get("computer_name") or "NO_HOST",
-            fields.get("processor_id") or "NO_CPU_ID",
-        ]
-    )
+    # Build seed from available, non-empty identifiers. Do NOT use placeholders.
+    parts: list[str] = []
+    for key in ("machine_guid", "motherboard_uuid", "processor_id"):
+        val = (fields.get(key) or "").strip()
+        if val:
+            parts.append(val)
+
+    # Require at least two identifiers to produce a stable HWID.
+    if len(parts) < 2:
+        return ""
+
+    seed = "|".join(parts)
     return hashlib.sha256(seed.encode("utf-8", errors="ignore")).hexdigest().upper()
+
+
+def export_hardware_info() -> Dict[str, str | int]:
+    """Return hardware diagnostic info for support.
+
+    Returns a dict with keys: machine_guid, motherboard_uuid, processor_id, valid_count
+    """
+    fields = get_hardware_fields()
+    valid = 0
+    for k in ("machine_guid", "motherboard_uuid", "processor_id"):
+        if (fields.get(k) or "").strip():
+            valid += 1
+
+    return {
+        "machine_guid": fields.get("machine_guid") or "",
+        "motherboard_uuid": fields.get("motherboard_uuid") or "",
+        "processor_id": fields.get("processor_id") or "",
+        "valid_count": valid,
+    }

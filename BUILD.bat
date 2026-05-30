@@ -49,46 +49,49 @@ if errorlevel 1 (
 echo  [OK] Dependencias instaladas
 echo.
 
-:: Compilar .exe
-echo  [*] Compilando AppexOptimizer.exe...
-echo  (Modo onefile com startup otimizado.)
+:: Compile using PyInstaller (onefile) to produce AppexOptimizer.exe and LicenseGenerator.exe
+echo  [*] Compilando AppexOptimizer.exe com PyInstaller (onefile)...
 echo.
 
-set "APP_ICON_ARG="
-if exist "%ROOT%assets\apex_optimize_logo.ico" set "APP_ICON_ARG=--icon %ROOT%assets\apex_optimize_logo.ico"
-if not defined APP_ICON_ARG if exist "%ROOT%assets\apex_optimize_logo_transparent.png" set "APP_ICON_ARG=--icon %ROOT%assets\apex_optimize_logo_transparent.png"
+:: Use the active python/venv
+set PY=python
 
-set "APP_DATA_ARGS="
-if exist "%ROOT%assets\adb" set "APP_DATA_ARGS=%APP_DATA_ARGS% --add-data %ROOT%assets\adb;assets\adb"
-if exist "%ROOT%assets\apex_optimize_logo.ico" set "APP_DATA_ARGS=%APP_DATA_ARGS% --add-data %ROOT%assets\apex_optimize_logo.ico;assets"
-if exist "%ROOT%assets\apex_optimize_logo_transparent.png" set "APP_DATA_ARGS=%APP_DATA_ARGS% --add-data %ROOT%assets\apex_optimize_logo_transparent.png;assets"
-if exist "%ROOT%assets\logo_opções.png" set "APP_DATA_ARGS=%APP_DATA_ARGS% --add-data %ROOT%assets\logo_opções.png;assets"
-if exist "%ROOT%tools\lhm_bridge\publish\lhm_bridge.exe" set "APP_DATA_ARGS=%APP_DATA_ARGS% --add-data %ROOT%tools\lhm_bridge\publish\lhm_bridge.exe;tools\lhm_bridge\publish"
-
-REM Usa python -m para nao depender do PATH
-python -m PyInstaller ^
-    --clean ^
-    --onefile ^
-    --windowed ^
-    --name "AppexOptimizer" ^
-    --uac-admin ^
-    %APP_ICON_ARG% ^
-    %APP_DATA_ARGS% ^
-    --noconfirm ^
-    main.py
-
+echo  [*] Building AppexOptimizer (main.py)...
+%PY% -m PyInstaller --noconfirm --clean --onefile --windowed --add-data "assets;assets" --add-binary "tools\lhm_bridge\publish\lhm_bridge.exe;tools\lhm_bridge\publish" --icon "assets\apex_optimize_logo.ico" --name "AppexOptimizer" main.py
 if errorlevel 1 (
     echo.
-    echo  [ERRO] Falha na compilacao!
+    echo  [ERRO] Falha na compilacao com PyInstaller (AppexOptimizer)!
     pause
     exit /b 1
 )
 
-echo.
-if exist "dist\AppexOptimizer.exe" (
-    copy /y "dist\AppexOptimizer.exe" "AppexOptimizer.exe" >nul
-    if exist build rmdir /s /q build
-    if exist dist rmdir /s /q dist
+echo  [*] Building LicenseGenerator (license_generator_gui.py)...
+if exist "%ROOT%license_generator_gui.py" (
+    %PY% -m PyInstaller --noconfirm --clean --onefile --windowed --add-data "assets;assets" --add-binary "tools\lhm_bridge\publish\lhm_bridge.exe;tools\lhm_bridge\publish" --icon "assets\apex_optimize_logo.ico" --name "LicenseGenerator" license_generator_gui.py
+    if errorlevel 1 (
+        echo.
+        echo  [ERRO] Falha na compilacao com PyInstaller (LicenseGenerator)!
+        pause
+        exit /b 1
+    )
+) else (
+    echo  [WARN] license_generator_gui.py nao encontrado; pulando gerador.
+)
+
+:: Move produced EXE(s) to project root
+if exist "%ROOT%dist\AppexOptimizer.exe" (
+    copy /y "%ROOT%dist\AppexOptimizer.exe" "%ROOT%AppexOptimizer.exe" >nul
+    echo  [OK] AppexOptimizer.exe criado em %ROOT%
+) else (
+    echo  [ERRO] dist\AppexOptimizer.exe nao encontrado apos o build.
+    pause
+    exit /b 1
+)
+if exist "%ROOT%dist\LicenseGenerator.exe" (
+    copy /y "%ROOT%dist\LicenseGenerator.exe" "%ROOT%LicenseGenerator.exe" >nul
+    echo  [OK] LicenseGenerator.exe criado em %ROOT% (developer only)
+) else (
+    echo  [WARN] dist\LicenseGenerator.exe nao encontrado; talvez o gerador nao foi construído.
 )
 
 echo  ============================================================

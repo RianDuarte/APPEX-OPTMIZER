@@ -95,6 +95,25 @@ try:
 except ImportError:
     winsound = None
 
+# --- Protections bootstrap (integrity + lightweight anti-reversing) ---
+try:
+    from security.integrity_bootstrap import run_protections
+    ok, reason = run_protections()
+    if not ok:
+        # If strict protection enabled, abort. Use APPEX_PROTECT_STRICT=1 to enable.
+        print(f"Protection warning: {reason}")
+        if os.environ.get("APPEX_PROTECT_STRICT", "0") == "1":
+            sys.exit(reason)
+except SystemExit:
+    raise
+except Exception:
+    # Fail-closed: do not allow silent bypass if the protections module is malformed
+    if os.environ.get("APPEX_PROTECT_DISABLE", "0") != "1":
+        try:
+            sys.exit("protections_bootstrap_failed")
+        except Exception:
+            pass
+
 # ─── App Metadata / Theme Constants ───────────────────────────────────────────
 
 # ─── App Metadata / Theme Constants ───────────────────────────────────────────
@@ -2725,6 +2744,9 @@ class ADBCommandWorker(QThread):
             self.finished_signal.emit(False, self._description, str(e))
 
 
+
+
+
 class CpuTopology:
     """Detecta topologia do CPU (P-cores vs E-cores) via Windows API.
 
@@ -4537,6 +4559,14 @@ class ApexOptimizerWindow(QMainWindow):
                     btn_boot.set_colors("#8f1021", "#b5152c", WHITE, WHITE)
                     btn_boot.setFont(QFont("Consolas", 11, QFont.Weight.Bold))
                     btn_boot.clicked.connect(self._on_boot_opt_click)
+                    # Prevent button from grabbing focus on click to avoid QScrollArea auto-scrolling
+                    try:
+                        btn_boot.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+                    except Exception:
+                        try:
+                            btn_boot.setFocusPolicy(Qt.NoFocus)
+                        except Exception:
+                            pass
                     cl.addWidget(btn_boot)
                     self._boot_opt_btn = btn_boot
 
@@ -5274,19 +5304,30 @@ class ApexOptimizerWindow(QMainWindow):
         if not adb_exe:
             return ""
         target = '127.0.0.1:5555'
-        try:
-            subprocess.run([adb_exe, 'connect', target], capture_output=True, text=True, timeout=4)
-            cmd = [adb_exe, '-s', target]
-            if not shell_args or str(shell_args[0]).strip().lower() != 'shell':
-                cmd.append('shell')
-            cmd += list(shell_args or [])
-            r = subprocess.run(cmd, capture_output=True, text=True, timeout=4)
-            txt = (r.stdout or '').strip()
-            if txt.lower() in {'', 'null', 'none'}:
+        # Try multiple times with a short backoff — adb can be flaky after reboot/connect
+        attempts = 3
+        delay_sec = 0.15
+        for i in range(attempts):
+            try:
+                subprocess.run([adb_exe, 'connect', target], capture_output=True, text=True, timeout=4)
+                cmd = [adb_exe, '-s', target]
+                if not shell_args or str(shell_args[0]).strip().lower() != 'shell':
+                    cmd.append('shell')
+                cmd += list(shell_args or [])
+                r = subprocess.run(cmd, capture_output=True, text=True, timeout=5)
+                txt = (r.stdout or '').strip()
+                if txt.lower() in {'', 'null', 'none'}:
+                    # empty result, retry after short sleep
+                    if i < attempts - 1:
+                        time.sleep(delay_sec * (i + 1))
+                        continue
+                    return ""
+                return txt
+            except Exception:
+                if i < attempts - 1:
+                    time.sleep(delay_sec * (i + 1))
+                    continue
                 return ""
-            return txt
-        except Exception:
-            return ""
 
     def _normalize_adb_numeric_text(self, value_text: str, decimals: int = 1) -> str:
         raw = (value_text or '').strip().replace(',', '.')
@@ -5307,9 +5348,20 @@ class ApexOptimizerWindow(QMainWindow):
         if not self._adb_connected:
             self._set_adb_sensitivity_waiting()
             return
-
         touch_scale_raw = self._adb_shell_get_text(['settings', 'get', 'system', 'touch.size.scale'])
         pointer_speed_raw = self._adb_shell_get_text(['settings', 'get', 'system', 'pointer_speed'])
+        # If both reads are empty, schedule one quick retry — common after boot/emulator warm-up
+        if (not touch_scale_raw) and (not pointer_speed_raw):
+            retry = getattr(self, '_adb_sens_retry_count', 0)
+            if retry < 2:
+                setattr(self, '_adb_sens_retry_count', retry + 1)
+                QTimer.singleShot(400, self._refresh_adb_sensitivity_values)
+                return
+            else:
+                try:
+                    delattr(self, '_adb_sens_retry_count')
+                except Exception:
+                    pass
         touch_scale = self._normalize_adb_numeric_text(touch_scale_raw, decimals=1)
         pointer_speed = self._normalize_adb_numeric_text(pointer_speed_raw, decimals=0)
 
@@ -5341,6 +5393,7 @@ class ApexOptimizerWindow(QMainWindow):
         if not expected:
             return False, actual or actual_raw or ""
         return actual == expected, actual or actual_raw or ""
+        
 
     def _apply_adb_sensitivity_longe(self):
         if not self._adb_connected or self._adb_busy:

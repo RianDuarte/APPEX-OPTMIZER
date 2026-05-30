@@ -22,6 +22,8 @@ from PySide6.QtWidgets import (
 )
 
 from .validator import activate_license, get_current_hwid
+from .hwid import export_hardware_info
+from PySide6.QtWidgets import QTextEdit
 
 
 class ActivationWindow(QDialog):
@@ -110,6 +112,11 @@ class ActivationWindow(QDialog):
         btn_copy.clicked.connect(self._copy_hwid)
         self._btn_copy = btn_copy
         copy_row.addWidget(btn_copy)
+        btn_support = QPushButton("Suporte")
+        btn_support.setObjectName("SecondaryButton")
+        btn_support.clicked.connect(self._open_support_window)
+        self._btn_support = btn_support
+        copy_row.addWidget(btn_support)
         card_layout.addLayout(copy_row)
 
         lbl_license = QLabel("Digite sua licenca:")
@@ -286,3 +293,40 @@ class ActivationWindow(QDialog):
             self.accept()
         else:
             QMessageBox.warning(self, "Ativacao", message)
+
+    def _open_support_window(self) -> None:
+        info = export_hardware_info()
+        dlg = QDialog(self)
+        dlg.setWindowTitle("Suporte - Informacoes de Hardware")
+        dlg.setModal(True)
+        layout = QVBoxLayout(dlg)
+
+        text = QTextEdit()
+        text.setReadOnly(True)
+        lines = [
+            f"MachineGuid: {info.get('machine_guid','')}",
+            f"Motherboard UUID: {info.get('motherboard_uuid','')}",
+            f"ProcessorId: {info.get('processor_id','')}",
+            f"Identificadores validos: {info.get('valid_count',0)}",
+        ]
+        text.setPlainText("\n".join(lines))
+        layout.addWidget(text)
+
+        btn_row = QHBoxLayout()
+        btn_row.addStretch(1)
+        btn_copy = QPushButton("Copiar para area de transferencia")
+        btn_copy.setObjectName("SecondaryButton")
+        def _copy():
+            QApplication.clipboard().setText(text.toPlainText())
+            QMessageBox.information(dlg, "Copiado", "Informacoes copiadas para a area de transferencia.")
+        btn_copy.clicked.connect(_copy)
+        btn_row.addWidget(btn_copy)
+
+        btn_close = QPushButton("Fechar")
+        btn_close.setObjectName("PrimaryButton")
+        btn_close.clicked.connect(dlg.accept)
+        btn_row.addWidget(btn_close)
+
+        layout.addLayout(btn_row)
+        dlg.resize(640, 300)
+        dlg.exec()

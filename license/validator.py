@@ -17,6 +17,7 @@ from .crypto import (
 )
 from .hwid import generate_hwid
 from .storage import read_encrypted_payload, write_encrypted_payload
+from .integrity import verify_or_exit
 
 _RUNTIME_RECHECK_SECONDS = 120
 _last_ok_ts: float = 0.0
@@ -63,7 +64,16 @@ def _validate_payload_shape(payload: dict) -> ValidationResult:
 
 
 def validate_current_license() -> ValidationResult:
+    # Verify integrity of license-critical modules first
+    try:
+        verify_or_exit()
+    except SystemExit:
+        return ValidationResult(False, "integrity_failed")
+
     hwid = generate_hwid()
+    if not hwid:
+        return ValidationResult(False, "hwid_insuficiente")
+
     payload, status = read_encrypted_payload(hwid)
     if payload is None:
         return ValidationResult(False, status)
@@ -88,6 +98,11 @@ def validate_current_license() -> ValidationResult:
 
 def activate_license(typed_license: str) -> Tuple[bool, str]:
     hwid = generate_hwid()
+    if not hwid:
+        return False, (
+            "HWID insuficiente: menos de 2 identificadores de hardware confiaveis. "
+            "Execute o diagnostico de hardware e contate o suporte."
+        )
     normalized = normalize_license_input(typed_license)
     if not normalized:
         return False, "Formato de licença inválido. Use XXXX-XXXX-XXXX-XXXX-XXXX."

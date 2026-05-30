@@ -62,6 +62,7 @@ set "APP_DATA_ARGS="
 if exist "%ROOT%assets\adb" set "APP_DATA_ARGS=%APP_DATA_ARGS% --add-data %ROOT%assets\adb;assets\adb"
 if exist "%ROOT%assets\apex_optimize_logo.ico" set "APP_DATA_ARGS=%APP_DATA_ARGS% --add-data %ROOT%assets\apex_optimize_logo.ico;assets"
 if exist "%ROOT%assets\apex_optimize_logo_transparent.png" set "APP_DATA_ARGS=%APP_DATA_ARGS% --add-data %ROOT%assets\apex_optimize_logo_transparent.png;assets"
+if exist "%ROOT%assets\logo_opções.png" set "APP_DATA_ARGS=%APP_DATA_ARGS% --add-data %ROOT%assets\logo_opções.png;assets"
 if exist "%ROOT%tools\lhm_bridge\publish\lhm_bridge.exe" set "APP_DATA_ARGS=%APP_DATA_ARGS% --add-data %ROOT%tools\lhm_bridge\publish\lhm_bridge.exe;tools\lhm_bridge\publish"
 
 REM Usa python -m para nao depender do PATH

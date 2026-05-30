@@ -21,6 +21,14 @@ Nota: Este repositório é privado; o README foi mantido propositalmente conciso
 - PowerShell (integração para alterações de sistema)
 - PyInstaller (para empacotamento)
 
+## Gerador de Licenca (GUI)
+
+Para abrir a interface visual do gerador offline de licenca:
+
+```powershell
+.\.venv\Scripts\python.exe .\license_generator_gui.py
+```
+
 ## Autor
 
 Rian Otmz — responsável pelo desenvolvimento e manutenção.

@@ -10,7 +10,8 @@
         "-ExecutionPolicy",
         "Bypass",
         "-File",
-        "${workspaceFolder}\\start_admin_debug.ps1"
+        "${workspaceFolder}\\start_admin_debug.ps1",
+        "-StartMain"
       ],
       "problemMatcher": [],
       "group": "build"

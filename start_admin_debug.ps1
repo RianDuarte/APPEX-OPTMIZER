@@ -1,3 +1,12 @@
+param(
+	[switch]$StartMain
+)
+
+if (-not $StartMain) {
+	Write-Host "start_admin_debug.ps1 executado sem -StartMain; nao iniciando main.py."
+	exit 0
+}
+
 $root = Split-Path -Parent $MyInvocation.MyCommand.Path
 $python = Join-Path $root '.venv\Scripts\pythonw.exe'
 if (-Not (Test-Path $python)) { $python = Join-Path $root '.venv\Scripts\python.exe' }
@@ -7,6 +16,30 @@ if ($python -like '*\Scripts\pythonw.exe') {
 } else {
 	$siteDebugpy = Join-Path (Split-Path (Split-Path $python -Parent) -Parent) 'Lib\site-packages\debugpy'
 }
+
+# Clean previous debugpy sessions for this workspace/port to avoid
+# "Server[pid=...] is already being debugged" conflicts on re-run.
+try {
+	$procs = Get-CimInstance Win32_Process -Filter "name='python.exe' OR name='pythonw.exe'" -ErrorAction SilentlyContinue
+	foreach ($p in $procs) {
+		$cmd = [string]$p.CommandLine
+		if ($cmd -and $cmd -match 'debugpy' -and $cmd -match '127\.0\.0\.1:5678' -and $cmd -match 'main\.py') {
+			try {
+				Stop-Process -Id $p.ProcessId -Force -ErrorAction SilentlyContinue
+			} catch { }
+		}
+	}
+} catch { }
+
+try {
+	$conn = Get-NetTCPConnection -LocalAddress 127.0.0.1 -LocalPort 5678 -ErrorAction SilentlyContinue |
+		Select-Object -First 1
+	if ($conn -and $conn.OwningProcess) {
+		try {
+			Stop-Process -Id $conn.OwningProcess -Force -ErrorAction SilentlyContinue
+		} catch { }
+	}
+} catch { }
 
 
 # Install debugpy if missing

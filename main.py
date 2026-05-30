@@ -8,6 +8,7 @@ Execute como Administrador para funcionalidade completa.##
 import sys
 import os
 import re
+import importlib.util
 import gc
 import io
 import csv
@@ -35,6 +36,21 @@ try:
 except ImportError:
     import drivers
     find_best_perf_driver = drivers.find_best_perf_driver
+
+try:
+    from license.validator import (
+        check_license as license_check_license,
+        assert_runtime_license,
+    )
+    LICENSE_SYSTEM_OK = True
+except Exception:
+    LICENSE_SYSTEM_OK = False
+
+    def license_check_license(parent=None, app=None):
+        return False
+
+    def assert_runtime_license(force=False):
+        return False
 
 # ─── PySide6 Imports ────────────────────────────────────────────────────────────
 from PySide6.QtWidgets import (
@@ -83,7 +99,7 @@ except ImportError:
 
 # ─── App Metadata / Theme Constants ───────────────────────────────────────────
 APP_NAME = "APPEX OPTIMIZER"
-APP_VERSION = "0.1"
+APP_VERSION = "v0.1"
 
 RED = "#ff1f2f"
 RED2 = "#ff5163"
@@ -3817,6 +3833,8 @@ class ApexOptimizerWindow(QMainWindow):
         local_base = os.path.dirname(os.path.abspath(__file__))
         bundle_base = getattr(sys, '_MEIPASS', None)
         candidates = [
+            'assets/logo_opções.png',
+            'logo_opções.png',
             'apex_optimize_logo_transparent.png',
             'assets/apex_optimize_logo_transparent.png',
             'apex_optimize_logo.png',
@@ -5327,6 +5345,8 @@ class ApexOptimizerWindow(QMainWindow):
     def _apply_adb_sensitivity_longe(self):
         if not self._adb_connected or self._adb_busy:
             return
+        if not self._ensure_runtime_license("Aplicar ajuste de sensibilidade longe"):
+            return
         if not getattr(self, '_adb_sens_longe_input', None):
             return
         raw = self._adb_sens_longe_input.text().strip().replace(',', '.')
@@ -5345,6 +5365,8 @@ class ApexOptimizerWindow(QMainWindow):
 
     def _apply_adb_sensitivity_perto(self):
         if not self._adb_connected or self._adb_busy:
+            return
+        if not self._ensure_runtime_license("Aplicar ajuste de sensibilidade perto"):
             return
         if not getattr(self, '_adb_sens_perto_input', None):
             return
@@ -5371,6 +5393,9 @@ class ApexOptimizerWindow(QMainWindow):
 
     def _apply_adb_aim(self):
         """Aplica um conjunto de otimizações via ADB que melhoram estabilidade/mira no emulador."""
+        if not self._ensure_runtime_license("Aplicar otimizações ADB"):
+            return
+
         target = '127.0.0.1:5555'
 
         cmds = [
@@ -6405,7 +6430,7 @@ class ApexOptimizerWindow(QMainWindow):
         al.addLayout(hero)
 
         about_desc = QLabel(
-            f"{APP_NAME} {APP_VERSION} é um utilitário de otimização para Windows voltado a desempenho e baixa latência em jogos. "
+            f"{APP_NAME} {APP_VERSION} é um utilitário de otimização para Windows voltado a desempenho e baixa latência em jogos.\n"
             "Ele reúne ajustes de energia, rede, inicialização e estabilidade do sistema para reduzir atrasos e deixar a máquina mais responsiva.\n"
             "A proposta é centralizar as configurações mais relevantes em uma interface simples, clara e profissional, com foco em consistência, praticidade e resultado real."
         )
@@ -7201,6 +7226,9 @@ class ApexOptimizerWindow(QMainWindow):
         if self._running:
             return
 
+        if not self._ensure_runtime_license("Aplicar marcados"):
+            return
+
         options = self._get_selected_options()
         selected = [k for k, v in options.items() if v]
 
@@ -7300,6 +7328,9 @@ class ApexOptimizerWindow(QMainWindow):
 
     def _on_power_plan_clicked(self):
         if self._running:
+            return
+
+        if not self._ensure_runtime_license("Aplicar APPEX Power Plan"):
             return
 
         self._running = True
@@ -8124,6 +8155,9 @@ if ($gamesTaskOn) { $score += 10 }
         if self._input_lag_opt_running:
             return
 
+        if not self._ensure_runtime_license("Aplicar latência"):
+            return
+
         # Prepare UI
         self._input_lag_opt_running = True
         if self._input_lag_btn:
@@ -8265,6 +8299,9 @@ if ($gamesTaskOn) { $score += 10 }
 
     def _on_boot_opt_click(self):
         if self._boot_opt_running:
+            return
+
+        if not self._ensure_runtime_license("Aplicar boot"):
             return
 
         self._boot_opt_running = True
@@ -8429,6 +8466,35 @@ if ($gamesTaskOn) { $score += 10 }
 
         dialog.exec()
         return result.get('value', False)
+
+    def _ensure_runtime_license(self, action_name: str) -> bool:
+        if not LICENSE_SYSTEM_OK:
+            self._set_status("Sistema de licença indisponível", RED2)
+            self._log_widget.append_log("[LIC] Módulos de licença não carregados.", "error")
+            self._show_dialog(
+                "Licenciamento",
+                "O sistema de licenciamento não foi carregado corretamente.",
+                "error",
+            )
+            return False
+
+        try:
+            if assert_runtime_license(force=True):
+                return True
+        except Exception:
+            pass
+
+        self._log_widget.append_log(f"[LIC] Revalidação falhou em: {action_name}", "warn")
+        self._set_status("Licença inválida. Ativação necessária.", RED2)
+
+        if not license_check_license(parent=self, app=QApplication.instance()):
+            self._show_dialog(
+                "Licenciamento",
+                "Licença inválida. Ative o AppEx Optimizer para continuar.",
+                "warning",
+            )
+            return False
+        return True
 
     # ═══════════════════════════════════════════════════════════════════════════
     # ─── UTILITY ACTIONS ─────────────────────────────────────────────────────
@@ -8720,6 +8786,11 @@ def main():
     if logo_path:
         app.setWindowIcon(QIcon(logo_path))
 
+    # Bloqueio de licença antes de abrir a janela principal.
+    if not check_license(parent=None, app=app):
+        app.quit()
+        return
+
     # Criar e mostrar janela principal
     window = ApexOptimizerWindow()
 
@@ -8760,6 +8831,16 @@ def main():
     app.aboutToQuit.connect(_cleanup)
 
     sys.exit(app.exec())
+
+
+def check_license(parent=None, app=None):
+    """Função principal de licenciamento offline por HWID."""
+    if not LICENSE_SYSTEM_OK:
+        return False
+    try:
+        return bool(license_check_license(parent=parent, app=app))
+    except Exception:
+        return False
 
 
 def _find_app_logo():
@@ -8849,6 +8930,9 @@ def check_requirements():
     except ImportError:
         missing.append('psutil')
 
+    if importlib.util.find_spec('cryptography') is None:
+        missing.append('cryptography')
+
     if missing:
         print(f"\n{'='*50}")
         print(f"  APPEX OPTIMIZER - Dependências faltando")
@@ -8857,7 +8941,7 @@ def check_requirements():
         print(f"\nInstale com:")
         print(f"  pip install {' '.join(missing)}")
         print(f"\nOu instale tudo de uma vez:")
-        print(f"  pip install PySide6 PySide6-Qt6 psutil")
+        print(f"  pip install PySide6 PySide6-Qt6 psutil cryptography")
         print(f"{'='*50}\n")
 
         # Tentar instalar automaticamente

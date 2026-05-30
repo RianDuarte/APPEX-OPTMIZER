@@ -1,8 +1,80 @@
 {
   "version": "0.2.0",
+  "compounds": [
+    {
+      "name": "APPEX + License Generator (paralelo)",
+      "configurations": [
+        "APPEX - Admin (Attach MAIN)",
+        "License Generator (Launch)"
+      ],
+      "stopAll": false
+    },
+    {
+      "name": "APPEX + License Generator (sem attach)",
+      "configurations": [
+        "APPEX - Main (Launch/NoDebug)",
+        "License Generator (Launch)"
+      ],
+      "stopAll": false
+    }
+  ],
   "configurations": [
     {
-      "name": "APPEX - Admin (F5)",
+      "name": "Python - Arquivo Atual (Debug)",
+      "type": "python",
+      "request": "launch",
+      "program": "${file}",
+      "console": "integratedTerminal",
+      "justMyCode": true,
+      "purpose": [
+        "debug-in-terminal"
+      ],
+      "presentation": {
+        "group": "appex",
+        "order": 0
+      }
+    },
+    {
+      "name": "APPEX - Main (Launch/NoDebug)",
+      "type": "python",
+      "request": "launch",
+      "program": "${workspaceFolder}/main.py",
+      "console": "integratedTerminal",
+      "justMyCode": false,
+      "env": {
+        "APPEX_NO_AUTO_ELEVATE_DEBUG": "1"
+      },
+      "presentation": {
+        "group": "appex",
+        "order": 2
+      }
+    },
+    {
+      "name": "License Generator (Launch)",
+      "type": "python",
+      "request": "launch",
+      "program": "${workspaceFolder}/license_generator.py",
+      "console": "integratedTerminal",
+      "justMyCode": true,
+      "presentation": {
+        "group": "appex",
+        "order": 1
+      }
+    },
+    {
+      "name": "License Generator GUI (Launch)",
+      "type": "python",
+      "request": "launch",
+      "program": "${workspaceFolder}/license_generator_gui.py",
+      "console": "integratedTerminal",
+      "justMyCode": true,
+      "presentation": {
+        "group": "appex",
+        "order": 2
+      }
+    },
+    {
+      "name": "APPEX - Admin (Attach MAIN)",
       "type": "python",
       "request": "attach",
       "connect": {
@@ -10,7 +82,11 @@
         "port": 5678
       },
       "preLaunchTask": "Start Admin Debug Server",
-      "justMyCode": false
+      "justMyCode": false,
+      "presentation": {
+        "group": "appex",
+        "order": 1
+      }
     }
   ]
 }
